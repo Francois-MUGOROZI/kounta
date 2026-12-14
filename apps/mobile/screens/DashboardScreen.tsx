@@ -37,6 +37,7 @@ import { useTransactionPresenter } from "../hooks/transaction/useTransactionPres
 import { useTransactionComposer } from "../contexts/TransactionComposer";
 import { chartPalette, radius, spacing, useKTheme, tabularNums } from "../theme/theme";
 import { formatAmount, formatCompactAmount } from "../utils/currency";
+import { getCashRatioBadge } from "../utils/ratio";
 import { daysUntil, formatMonthYear, formatShortDate, greeting } from "../utils/date";
 import { Period, PERIOD_OPTIONS, periodLabel as labelForPeriod, periodRange } from "../constants/periods";
 import { getCategoryIcon } from "../constants/categoryIcons";
@@ -170,6 +171,26 @@ const DashboardScreen: React.FC = () => {
 	}
 
 	const totals = data.totals[currency];
+	const cash = totals?.accountBalance ?? 0;
+	const assets = (totals?.assetValue ?? 0) + (totals?.receivableValue ?? 0);
+	const debts = totals?.liabilityValue ?? 0;
+	const grossWorth = cash + assets;
+	const cashRatio = getCashRatioBadge(cash, debts);
+	const ratioColors =
+		cashRatio.tone === "negative"
+			? {
+					bg: theme.dark ? "rgba(220, 68, 74, 0.72)" : theme.custom.expenseContainer,
+					fg: theme.dark ? "#FFFFFF" : "#9E1F16",
+				}
+			: cashRatio.tone === "zero"
+				? {
+						bg: theme.dark ? "rgba(255, 255, 255, 0.14)" : "rgba(255, 255, 255, 0.22)",
+						fg: theme.custom.onHero,
+					}
+				: {
+						bg: theme.dark ? "rgba(95, 212, 154, 0.22)" : theme.custom.incomeContainer,
+						fg: theme.dark ? "#E8FFF3" : theme.colors.onPrimaryContainer,
+					};
 	const month = data.thisMonth[currency] ?? { income: 0, expenses: 0 };
 	const last = data.lastMonthToDate[currency] ?? { income: 0, expenses: 0 };
 	const net = month.income - month.expenses;
@@ -227,6 +248,19 @@ const DashboardScreen: React.FC = () => {
 						<Text variant="labelLarge" style={{ color: theme.custom.onHeroMuted }}>
 							Net worth
 						</Text>
+						<View
+							accessible
+							accessibilityLabel={cashRatio.accessibilityLabel}
+							style={[styles.ratioPill, { backgroundColor: ratioColors.bg }]}
+						>
+							<Text
+								variant="labelSmall"
+								numberOfLines={1}
+								style={{ color: ratioColors.fg, ...tabularNums }}
+							>
+								{cashRatio.label}
+							</Text>
+						</View>
 					</View>
 					<AmountText
 						amount={totals?.netWorth ?? 0}
@@ -235,13 +269,19 @@ const DashboardScreen: React.FC = () => {
 						variant="displaySmall"
 						style={styles.heroAmount}
 					/>
+					{debts > 0 ? (
+						<Text
+							variant="labelSmall"
+							numberOfLines={1}
+							style={[styles.heroSubline, { color: theme.custom.onHeroMuted, ...tabularNums }]}
+						>
+							{`Gross worth ${formatAmount(grossWorth, currency)}`}
+						</Text>
+					) : null}
 					<View style={[styles.heroStats, { borderTopColor: "rgba(255,255,255,0.16)" }]}>
-						<HeroStat label="Cash" value={formatCompactAmount(totals?.accountBalance ?? 0, currency)} />
-						<HeroStat
-							label="Assets"
-							value={formatCompactAmount((totals?.assetValue ?? 0) + (totals?.receivableValue ?? 0), currency)}
-						/>
-						<HeroStat label="Debts" value={formatCompactAmount(totals?.liabilityValue ?? 0, currency)} />
+						<HeroStat label="Cash" value={formatCompactAmount(cash, currency)} />
+						<HeroStat label="Assets" value={formatCompactAmount(assets, currency)} />
+						<HeroStat label="Debts" value={formatCompactAmount(debts, currency)} />
 					</View>
 				</HeroCard>
 
@@ -625,8 +665,16 @@ const styles = StyleSheet.create({
 		justifyContent: "space-between",
 		alignItems: "center",
 	},
+	ratioPill: {
+		paddingHorizontal: spacing.sm,
+		paddingVertical: spacing.xxs,
+		borderRadius: radius.pill,
+	},
 	heroAmount: {
 		marginTop: spacing.xs,
+	},
+	heroSubline: {
+		marginTop: spacing.xxs,
 	},
 	heroStats: {
 		flexDirection: "row",
