@@ -159,12 +159,13 @@ const LiabilitiesScreen = () => {
 			await updateLiability(editing.id, values);
 			toast.success("Liability updated");
 		} else {
-			const { account_id, cash_received, charge_category_id, ...liability } = values;
+			const { account_id, cash_received, charge_category_id, unpaid_expense, ...liability } = values;
 			await createLiability(
 				{ ...liability, created_at: new Date().toISOString() },
 				account_id && cash_received
 					? { accountId: account_id, cashReceived: cash_received, chargeCategoryId: charge_category_id }
-					: undefined
+					: undefined,
+				unpaid_expense
 			);
 			toast.success(`${values.name} added`);
 		}
@@ -183,7 +184,7 @@ const LiabilitiesScreen = () => {
 				<EmptyState
 					icon="credit-card-clock-outline"
 					title="No liabilities"
-					message="Add loans or debts you owe to track what's left and how fast you're paying it down."
+					message="Add loans, debts and payments you missed, like rent, to track what you still owe."
 					actionLabel="Add liability"
 					onAction={openCreate}
 				/>

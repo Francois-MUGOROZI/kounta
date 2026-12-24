@@ -69,7 +69,7 @@ export const liabilityBreakdown = (
 	}
 
 	return {
-		borrowed: l.total_amount - charges,
+		borrowed: settled(l.total_amount - charges),
 		charges,
 		paidBack,
 		principalLeft: settled(principal),

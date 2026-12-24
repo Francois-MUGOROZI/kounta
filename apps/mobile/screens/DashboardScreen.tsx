@@ -17,7 +17,6 @@ import IconBadge from "../components/ui/IconBadge";
 import ProgressBar from "../components/ui/ProgressBar";
 import ActionRow from "../components/ui/ActionRow";
 import EmptyState from "../components/ui/EmptyState";
-import ListItem from "../components/ui/ListItem";
 import AmountText from "../components/ui/AmountText";
 import StatGrid from "../components/ui/StatGrid";
 import Dropdown from "../components/ui/Dropdown";
@@ -32,13 +31,12 @@ import { TransactionRepository } from "../repositories/TransactionRepository";
 import { useActiveCurrency } from "../contexts/PreferencesContext";
 import { useGetAccounts } from "../hooks/account/useGetAccounts";
 import { useGetEnvelopes } from "../hooks/envelope/useGetEnvelope";
-import { useGetBills } from "../hooks/bill/useGetBills";
 import { useTransactionPresenter } from "../hooks/transaction/useTransactionPresenter";
 import { useTransactionComposer } from "../contexts/TransactionComposer";
 import { chartPalette, radius, spacing, useKTheme, tabularNums } from "../theme/theme";
 import { formatAmount, formatCompactAmount } from "../utils/currency";
 import { getCashRatioBadge } from "../utils/ratio";
-import { daysUntil, formatMonthYear, formatShortDate, greeting } from "../utils/date";
+import { formatMonthYear, greeting } from "../utils/date";
 import { Period, PERIOD_OPTIONS, periodLabel as labelForPeriod, periodRange } from "../constants/periods";
 import { getCategoryIcon } from "../constants/categoryIcons";
 import { CategoryTotal, RootStackParamList, Transaction } from "../types";
@@ -71,7 +69,6 @@ const DashboardScreen: React.FC = () => {
 	const { data, loading, error, refreshing, pullToRefresh, refresh } = useHomeData();
 	const { accounts } = useGetAccounts();
 	const { envelopes } = useGetEnvelopes();
-	const { bills } = useGetBills(undefined, true);
 	const { describe } = useTransactionPresenter();
 
 	const currencies = useMemo(() => {
@@ -211,7 +208,6 @@ const DashboardScreen: React.FC = () => {
 	const currencyEnvelopes = envelopes
 		.filter((e) => e.currency === currency)
 		.sort((a, b) => a.current_balance / (a.total_amount || 1) - b.current_balance / (b.total_amount || 1));
-	const upcomingBills = bills.filter((b) => b.currency === currency).slice(0, 3);
 
 	return (
 		<>
@@ -562,48 +558,6 @@ const DashboardScreen: React.FC = () => {
 										</View>
 										<ProgressBar progress={ratio} color={color} height={6} style={{ marginTop: spacing.sm }} />
 									</Pressable>
-								);
-							})}
-						</Card>
-					</>
-				) : null}
-
-				{/* Bills */}
-				{upcomingBills.length > 0 ? (
-					<>
-						<SectionHeader
-							title="Upcoming bills"
-							actionLabel="See all"
-							onAction={() => navigation.navigate("Bills")}
-							style={styles.sectionTitle}
-						/>
-						<Card padded={false}>
-							{upcomingBills.map((b, i) => {
-								const days = daysUntil(b.due_date);
-								const overdue = b.status === "Overdue" || days < 0;
-								const when = overdue
-									? `Overdue · ${formatShortDate(b.due_date)}`
-									: days === 0
-									? "Due today"
-									: days === 1
-									? "Due tomorrow"
-									: `Due in ${days} days`;
-								return (
-									<ListItem
-										key={b.id}
-										title={b.name}
-										subtitle={when}
-										left={
-											<IconBadge
-												icon="calendar-clock-outline"
-												color={overdue ? theme.custom.expense : theme.custom.warning}
-												background={overdue ? theme.custom.expenseContainer : theme.custom.warningContainer}
-											/>
-										}
-										right={<AmountText amount={b.amount - (b.paid_amount ?? 0)} currency={b.currency} />}
-										onPress={() => navigation.navigate("Bills")}
-										style={i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.outlineVariant }}
-									/>
 								);
 							})}
 						</Card>

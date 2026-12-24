@@ -221,6 +221,5 @@ export interface DashboardData {
 		category_name: string;
 		amount: number;
 	}[];
-	upcomingBills: Transaction[];
 }
 ```

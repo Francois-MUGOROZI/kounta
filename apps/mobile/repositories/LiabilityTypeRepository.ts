@@ -1,6 +1,7 @@
 import { SQLiteDatabase } from "expo-sqlite";
 import { LiabilityType } from "../types";
 import { emitEvent, EVENTS } from "../utils/events";
+import { isUnpaidExpenseType } from "../constants/defaultTypes";
 
 export const LiabilityTypeRepository = {
 	async getAll(db: SQLiteDatabase): Promise<LiabilityType[]> {
@@ -22,6 +23,11 @@ export const LiabilityTypeRepository = {
 	},
 
 	async update(db: SQLiteDatabase, id: number, name: string): Promise<void> {
+		// The name is how the app knows which type records a missed payment, so one must keep it.
+		const unpaid = (await this.getAll(db)).filter((t) => isUnpaidExpenseType(t.name));
+		if (unpaid.length === 1 && unpaid[0].id === id && !isUnpaidExpenseType(name)) {
+			throw new Error('Start this name with "Unpaid", e.g. "Unpaid bills". Kounta uses it to record payments you missed.');
+		}
 		await db.runAsync("UPDATE liability_types SET name = ? WHERE id = ?", [
 			name,
 			id,

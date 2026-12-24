@@ -125,7 +125,6 @@ export function useTransactionPresenter() {
 			const linkCount = [
 				kind !== "transfer" ? tx.liability_id : null,
 				tx.envelope_id,
-				tx.bill_id,
 				tx.entity_id,
 				kind !== "transfer" ? tx.asset_id : null,
 			].filter(Boolean).length;

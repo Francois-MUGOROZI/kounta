@@ -4,16 +4,100 @@ import {
 	DEFAULT_ACCOUNT_TYPES,
 	DEFAULT_ASSET_TYPES,
 	DEFAULT_LIABILITY_TYPES,
+	UNPAID_EXPENSE_TYPE,
 } from "./constants/defaultTypes";
 import {
 	DEFAULT_EXPENSE_CATEGORIES,
 	DEFAULT_INCOME_CATEGORIES,
 } from "./constants/defaultCategories";
 
+/**
+ * One-time: deletes the retired Bills feature's tables and the link payments had
+ * to them. Payments themselves are kept. Does nothing once done; also runs for
+ * older backups after a restore. All-or-nothing: if anything goes wrong the data
+ * is left as it was, the app still works, and it tries again next launch.
+ */
+export async function removeBills(db: any) {
+	const columnsOf = async (table: string): Promise<string[]> =>
+		(await db.getAllAsync(`PRAGMA table_info(${table})`)).map((c: any) => c.name);
+	const tables = await db.getAllAsync(
+		"SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('bills', 'bills_new', 'bill_rules')",
+	);
+	const columns = await columnsOf("transactions");
+	const linked = columns.includes("bill_id");
+	if (!linked && tables.length === 0) return;
+
+	const fingerprint = async () =>
+		JSON.stringify([
+			await db.getFirstAsync("SELECT COUNT(*) AS n, MAX(id) AS last, TOTAL(amount) AS total FROM transactions"),
+			(await db.getAllAsync("PRAGMA foreign_key_check(transactions)")).filter((v: any) => v.parent !== "bills").length,
+		]);
+
+	// Must be set outside the SQL transaction, or dropping a table would touch rows that point to it.
+	await db.execAsync("PRAGMA foreign_keys = OFF;");
+	try {
+		await db.execAsync("BEGIN IMMEDIATE");
+		try {
+			if (linked) {
+				const before = await fingerprint();
+				const constrained = (await db.getAllAsync("PRAGMA foreign_key_list(transactions)")).some(
+					(k: any) => k.from === "bill_id",
+				);
+				if (constrained) await rebuildWithoutBillLink(db, columns, columnsOf);
+				else await db.execAsync("ALTER TABLE transactions DROP COLUMN bill_id");
+				if ((await fingerprint()) !== before) throw new Error("Transactions changed");
+			}
+			for (const { name } of tables) await db.execAsync(`DROP TABLE ${name}`);
+			await db.execAsync("COMMIT");
+		} catch (e) {
+			// SQLite may have rolled back already; the first error is the one that matters.
+			await db.execAsync("ROLLBACK").catch(() => {});
+			throw e;
+		}
+	} catch (e) {
+		console.warn("Couldn't remove the old bills data:", e);
+	} finally {
+		await db.execAsync("PRAGMA foreign_keys = ON;");
+	}
+}
+
+// SQLite can't drop a column that is part of a foreign key, so the table is copied without it.
+async function rebuildWithoutBillLink(
+	db: any,
+	columns: string[],
+	columnsOf: (table: string) => Promise<string[]>,
+) {
+	const kept = columns.filter((c) => c !== "bill_id");
+	const list = kept.map((c) => `"${c}"`).join(", ");
+	const { sql } = await db.getFirstAsync("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'transactions'");
+	await db.execAsync(
+		sql
+			.replace(/^CREATE TABLE\s+"?transactions"?/i, "CREATE TABLE transactions_new")
+			.replace(/,\s*FOREIGN KEY\s*\(bill_id\)\s*REFERENCES\s+"?bills"?\s*\(id\)/i, "")
+			.replace(/,\s*bill_id\s[^,]*/i, ""),
+	);
+	if ((await columnsOf("transactions_new")).join() !== kept.join()) throw new Error("Unexpected transactions columns");
+
+	await db.execAsync(`INSERT INTO transactions_new (${list}) SELECT ${list} FROM transactions`);
+	const lost = await db.getFirstAsync(
+		`SELECT COUNT(*) AS n FROM (SELECT ${list} FROM transactions EXCEPT SELECT ${list} FROM transactions_new)`,
+	);
+	if (lost.n) throw new Error("Transactions weren't copied exactly");
+	// Keep numbering new transactions from where it was.
+	await db.execAsync(`
+		UPDATE sqlite_sequence SET seq = (SELECT seq FROM sqlite_sequence WHERE name = 'transactions')
+		WHERE name = 'transactions_new';
+		DROP TABLE transactions;
+		ALTER TABLE transactions_new RENAME TO transactions;
+	`);
+}
+
 // Database initialization and seeding
 export async function initDatabase(db: any) {
 	// Enable foreign key enforcement (SQLite does not enforce FKs by default)
 	await db.execAsync("PRAGMA foreign_keys = ON;");
+
+	await removeBills(db);
 
 	// Type tables
 	await db.execAsync(`
@@ -145,25 +229,6 @@ export async function initDatabase(db: any) {
 		);
 	`);
 
-	// Bills table — must be created before transactions (FK dependency)
-	await db.execAsync(`
-		CREATE TABLE IF NOT EXISTS bills (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			name TEXT NOT NULL,
-			currency TEXT NOT NULL DEFAULT 'RWF',
-			due_date TEXT NOT NULL,
-			amount REAL NOT NULL,
-			paid_amount REAL NOT NULL DEFAULT 0,
-			status TEXT NOT NULL DEFAULT 'Pending',
-			transaction_id INTEGER,
-			category_id INTEGER,
-			paid_at TEXT,
-			created_at TEXT NOT NULL,
-			FOREIGN KEY (transaction_id) REFERENCES transactions(id),
-			FOREIGN KEY (category_id) REFERENCES categories(id)
-		);
-	`);
-
 	await db.execAsync(`
 		CREATE TABLE IF NOT EXISTS transactions (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -177,7 +242,6 @@ export async function initDatabase(db: any) {
 			from_account_id INTEGER,
 			to_account_id INTEGER,
 			envelope_id INTEGER,
-			bill_id INTEGER,
 			receivable_id INTEGER,
 			entity_id INTEGER,
 			FOREIGN KEY (transaction_type_id) REFERENCES transaction_types(id),
@@ -187,7 +251,6 @@ export async function initDatabase(db: any) {
 			FOREIGN KEY (from_account_id) REFERENCES accounts(id),
 			FOREIGN KEY (to_account_id) REFERENCES accounts(id),
 			FOREIGN KEY (envelope_id) REFERENCES envelopes(id),
-			FOREIGN KEY (bill_id) REFERENCES bills(id),
 			FOREIGN KEY (receivable_id) REFERENCES receivables(id),
 			FOREIGN KEY (entity_id) REFERENCES entities(id)
 		);
@@ -253,6 +316,12 @@ export async function seedTypeTables(db: any) {
 			await db.runAsync(`INSERT OR IGNORE INTO ${table} (name) VALUES (?)`, [name]);
 		}
 	}
+	// The app relies on this one, so installs from before it existed get it too.
+	await db.runAsync(
+		`INSERT INTO liability_types (name)
+		 SELECT ? WHERE NOT EXISTS (SELECT 1 FROM liability_types WHERE name LIKE 'unpaid%')`,
+		[UNPAID_EXPENSE_TYPE],
+	);
 	// Transaction Types
 	const transactionTypes = ["Income", "Expense", "Transfer"];
 	for (const name of transactionTypes) {
@@ -367,13 +436,11 @@ const APP_TABLES = new Set([
 	"liabilities",
 	"categories",
 	"receivables",
-	"bills",
 	"transactions",
 	"tags",
 	"transaction_tags",
 	"budgets",
 	"savings_goals",
-	"bill_rules", // legacy — may exist on older installs
 ]);
 
 // Clear database and reset to initial state

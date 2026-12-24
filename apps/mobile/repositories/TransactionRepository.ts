@@ -1,7 +1,6 @@
 import { SQLiteDatabase } from "expo-sqlite";
 import { Transaction, TransactionFilter } from "../types";
 import { emitEvent, EVENTS } from "../utils/events";
-import { BillsRepository } from "./BillsRepository";
 import { attachTags } from "./TagRepository";
 import { LOCAL_DAY_SQL, toLocalISODate, parseLocalDate } from "../utils/date";
 import { receivableCollection, receivableTypeDef } from "../constants/receivableTypes";
@@ -153,15 +152,6 @@ async function applyEnvelopeSideEffect(
 		"UPDATE envelopes SET current_balance = current_balance - ? WHERE id = ?",
 		[amount, envelopeId]
 	);
-}
-
-async function applyBillSideEffect(
-	db: SQLiteDatabase,
-	amount: number,
-	billId: number,
-	transactionId: number
-): Promise<void> {
-	await BillsRepository.recordPayment(db, billId, amount, transactionId);
 }
 
 async function applyAssetSideEffect(
@@ -317,7 +307,6 @@ export async function insertTransaction(
 		from_account_id = null,
 		to_account_id = null,
 		envelope_id = null,
-		bill_id = null,
 		receivable_id = null,
 		entity_id: requestedEntityId = null,
 	} = transaction;
@@ -423,8 +412,8 @@ export async function insertTransaction(
 		}
 
 		liabilityMovement = liabilityMovementFor(typeName, from_account_id, to_account_id);
-		if (liabilityMovement === "charge" && (bill_id || envelope_id)) {
-			throw new Error("A liability charge isn't paid from anything, so it can't use a bill or envelope");
+		if (liabilityMovement === "charge" && envelope_id) {
+			throw new Error("A liability charge isn't paid from anything, so it can't use an envelope");
 		}
 
 		const accountId = from_account_id ?? to_account_id;
@@ -454,8 +443,8 @@ export async function insertTransaction(
 		`INSERT INTO transactions
 			(description, amount, transaction_type_id, date, category_id,
 			 asset_id, liability_id, from_account_id, to_account_id,
-			 envelope_id, bill_id, receivable_id, entity_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 envelope_id, receivable_id, entity_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		[
 			description,
 			amount,
@@ -467,7 +456,6 @@ export async function insertTransaction(
 			from_account_id,
 			to_account_id,
 			envelope_id,
-			bill_id,
 			receivable_id,
 			entity_id,
 		]
@@ -484,10 +472,6 @@ export async function insertTransaction(
 
 	if (envelope_id && typeName === "Expense") {
 		await applyEnvelopeSideEffect(db, amount, envelope_id);
-	}
-
-	if (bill_id && typeName === "Expense") {
-		await applyBillSideEffect(db, amount, bill_id, insertedId);
 	}
 
 	if (asset_id) {
@@ -545,10 +529,6 @@ export const TransactionRepository = {
 			if (filter.envelopeId) {
 				where.push("envelope_id = ?");
 				params.push(filter.envelopeId);
-			}
-			if (filter.billId) {
-				where.push("bill_id = ?");
-				params.push(filter.billId);
 			}
 			if (filter.receivableId) {
 				where.push("receivable_id = ?");

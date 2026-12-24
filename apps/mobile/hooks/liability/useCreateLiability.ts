@@ -11,13 +11,17 @@ export const useCreateLiability = () => {
 	const createLiability = async (
 		liability: Omit<Liability, "id">,
 		/** When the loan cash reached an account, records it (and any interest) too. */
-		loan?: { accountId: number; cashReceived: number; chargeCategoryId?: number | null }
+		loan?: { accountId: number; cashReceived: number; chargeCategoryId?: number | null },
+		/** When it's an expense that fell due unpaid, records that expense too. */
+		unpaidExpense?: { categoryId: number; dueDate: string } | null
 	): Promise<void> => {
 		try {
 			setLoading(true);
 			setError(null);
 			if (loan) {
 				await LiabilityRepository.createWithLoan(db, liability, loan);
+			} else if (unpaidExpense) {
+				await LiabilityRepository.createWithUnpaidExpense(db, liability, unpaidExpense);
 			} else {
 				await LiabilityRepository.create(db, liability);
 			}

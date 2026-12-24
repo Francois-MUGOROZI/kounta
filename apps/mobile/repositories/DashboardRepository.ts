@@ -5,7 +5,7 @@ import type {
 	CategoryTotal,
 	EnvelopeTotal,
 } from "../types";
-import { addDays, format } from "date-fns";
+import { format } from "date-fns";
 import { LOCAL_DAY_SQL } from "../utils/date";
 
 // Currency of a transaction: its account, else its asset, else its receivable, else its liability.
@@ -20,8 +20,6 @@ export const TX_CURRENCY_JOINS = `
 export const DashboardRepository = {
 	// Get all top-level stats grouped by currency
 	async getTotalsByCurrency(db: SQLiteDatabase): Promise<DashboardTotals[]> {
-		const today = format(new Date(), "yyyy-MM-dd");
-		const nextThirtyDays = format(addDays(new Date(), 30), "yyyy-MM-dd");
 		// Accounts
 		const accounts = await db.getAllAsync(
 			`SELECT currency, SUM(current_balance) as accountBalance FROM accounts GROUP BY currency`
@@ -46,11 +44,6 @@ export const DashboardRepository = {
 			`SELECT ${TX_CURRENCY_SQL} as currency, SUM(t.amount) as totalExpenses FROM transactions t ${TX_CURRENCY_JOINS} WHERE t.transaction_type_id = (SELECT id FROM transaction_types WHERE name = 'Expense') GROUP BY ${TX_CURRENCY_SQL}`
 		);
 
-		const unpaidBills = await db.getAllAsync(
-			`SELECT SUM(bills.amount - bills.paid_amount) as totalUnpaidBills, bills.currency as currency FROM bills WHERE bills.status != 'Paid' AND (date(bills.due_date) < date(?) OR (date(bills.due_date) >= date(?) AND date(bills.due_date) <= date(?))) GROUP BY bills.currency`,
-			[today, today, nextThirtyDays]
-		);
-
 		// Merge all by currency
 		const currencies = [
 			...new Set([
@@ -60,7 +53,6 @@ export const DashboardRepository = {
 				...receivables.map((r: any) => r.currency),
 				...income.map((i: any) => i.currency),
 				...expenses.map((e: any) => e.currency),
-				...unpaidBills.map((b: any) => b.currency),
 			]),
 		];
 
@@ -70,7 +62,6 @@ export const DashboardRepository = {
 			const liab = liabilities.find((l: any) => l.currency === currency);
 			const inc = income.find((i: any) => i.currency === currency);
 			const exp = expenses.find((e: any) => e.currency === currency);
-			const unpaid = unpaidBills.find((b: any) => b.currency === currency);
 
 			const accountBalance =
 				acc && (acc as any)["accountBalance"]
@@ -97,10 +88,6 @@ export const DashboardRepository = {
 				exp && (exp as any)["totalExpenses"]
 					? Number((exp as any)["totalExpenses"])
 					: 0;
-			const totalUnpaidBills =
-				unpaid && (unpaid as any)["totalUnpaidBills"]
-					? Number((unpaid as any)["totalUnpaidBills"])
-					: 0;
 
 			const netWorth = accountBalance + assetValue + receivableValue - liabilityValue;
 
@@ -108,7 +95,6 @@ export const DashboardRepository = {
 				currency,
 				totalIncome,
 				totalExpenses,
-				totalUnpaidBills,
 				accountBalance,
 				assetValue,
 				liabilityValue,

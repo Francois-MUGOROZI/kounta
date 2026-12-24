@@ -27,7 +27,6 @@ import { useGetCategories } from "../../hooks/category/useGetCategories";
 import { useGetAssets } from "../../hooks/asset/useGetAssets";
 import { useGetLiabilities } from "../../hooks/liability/useGetLiabilities";
 import { useGetEnvelopes } from "../../hooks/envelope/useGetEnvelope";
-import { useGetBills } from "../../hooks/bill/useGetBills";
 import { useGetReceivables } from "../../hooks/receivable/useGetReceivables";
 import { useGetEntities } from "../../hooks/entity/useGetEntities";
 import { useGetTags } from "../../hooks/tag/useGetTags";
@@ -53,10 +52,7 @@ export interface TransactionPreset {
 	entityId?: number;
 	liabilityId?: number;
 	receivableId?: number;
-	billId?: number;
 	categoryId?: number;
-	/** Pre-filled amount, e.g. what's left to pay on a bill. */
-	amount?: number;
 	transferDirection?: TransferDirection;
 }
 
@@ -97,9 +93,8 @@ const TRANSFER_MESSAGES: Record<TransferDirection, string> = {
 	"account-to-liability": "Payment recorded",
 };
 
-const successMessageFor = (type: TransactionKindName, direction: TransferDirection, paidBill: boolean) => {
+const successMessageFor = (type: TransactionKindName, direction: TransferDirection) => {
 	if (type === "Transfer") return TRANSFER_MESSAGES[direction];
-	if (paidBill) return "Bill payment recorded";
 	return `${type} saved`;
 };
 
@@ -118,7 +113,6 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 	const { assets } = useGetAssets();
 	const { liabilities } = useGetLiabilities();
 	const { envelopes } = useGetEnvelopes();
-	const { bills } = useGetBills(undefined, true);
 	const { receivables } = useGetReceivables();
 	const { entities } = useGetEntities();
 	const { tags: existingTags } = useGetTags();
@@ -131,7 +125,6 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 		receivable: preset.receivableId != null,
 		envelope: preset.envelopeId != null,
 		liability: preset.liabilityId != null,
-		bill: preset.billId != null,
 		entity: preset.entityId != null,
 		category: preset.categoryId != null,
 		direction: preset.transferDirection != null,
@@ -144,7 +137,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 			? ["Income"]
 			: locked.direction || locked.receivable
 			? ["Transfer"]
-			: locked.envelope || locked.liability || locked.bill
+			: locked.envelope || locked.liability
 			? ["Expense"]
 			: locked.category && preset.type
 			? [preset.type]
@@ -156,7 +149,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 	const [direction, setDirection] = useState<TransferDirection>(
 		preset.transferDirection ?? "account-to-account"
 	);
-	const [amount, setAmount] = useState(preset.amount ? String(preset.amount) : "");
+	const [amount, setAmount] = useState("");
 	const [categoryId, setCategoryId] = useState<number | null>(preset.categoryId ?? null);
 	const initialType = preset.type ?? "Expense";
 	const transferFromSide =
@@ -181,13 +174,12 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 	const [receivableId, setReceivableId] = useState<number | null>(preset.receivableId ?? null);
 	const [envelopeId, setEnvelopeId] = useState<number | null>(preset.envelopeId ?? null);
 	const [liabilityId, setLiabilityId] = useState<number | null>(preset.liabilityId ?? null);
-	const [billId, setBillId] = useState<number | null>(preset.billId ?? null);
 	const [entityId, setEntityId] = useState<number | null>(preset.entityId ?? null);
 	const [description, setDescription] = useState("");
 	const [tags, setTags] = useState<string[]>([]);
 	const [date, setDate] = useState(toLocalISODate());
 	const [showMore, setShowMore] = useState(
-		!!(preset.entityId || preset.liabilityId || preset.billId || (preset.assetId && preset.type !== "Transfer"))
+		!!(preset.entityId || preset.liabilityId || (preset.assetId && preset.type !== "Transfer"))
 	);
 	const isLockedAccount = (id: number | null) => locked.account && id != null && id === preset.accountId;
 	const [errors, setErrors] = useState<Errors>({});
@@ -273,17 +265,6 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 					icon: "credit-card-clock-outline",
 				})),
 		[liabilities, preset.liabilityId]
-	);
-
-	const billOptions = useMemo<Option<number>[]>(
-		() =>
-			bills.map((b) => ({
-				value: b.id,
-				label: b.name,
-				trailing: formatAmount(b.amount - (b.paid_amount ?? 0), b.currency),
-				icon: "calendar-clock-outline",
-			})),
-		[bills]
 	);
 
 	const entityOptions = useMemo<Option<number>[]>(
@@ -405,10 +386,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 			setFromAccountId(fromAccountId ?? toAccountId);
 			setToAccountId(null);
 		}
-		if (next !== "Expense") {
-			if (!locked.envelope) setEnvelopeId(null);
-			if (!locked.bill) setBillId(null);
-		}
+		if (next !== "Expense" && !locked.envelope) setEnvelopeId(null);
 		// A liability picked for a transfer must not carry over into another type.
 		if (!locked.liability) setLiabilityId(null);
 		if (next === "Transfer") {
@@ -532,13 +510,12 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 					receivable_id: receivable,
 					liability_id: isLiabilityCharge || showLiabilityForTransfer ? toId(liabilityId) : undefined,
 					envelope_id: type === "Expense" && !isLiabilityCharge ? toId(envelopeId) : undefined,
-					bill_id: type === "Expense" ? toId(billId) : undefined,
 					// Receivable transactions always take the receivable's entity (set by the repository).
 					entity_id: !isTransfer && !isReceivableIncome ? toId(entityId) : undefined,
 				},
 				isReceivableIncome
 					? "Collection recorded"
-					: successMessageFor(type, direction, preset.billId === billId && !!billId),
+					: successMessageFor(type, direction),
 				tags
 			);
 			if (type === "Expense" && from) lastAccount.Expense = from;
@@ -553,7 +530,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 	const today = toLocalISODate();
 	const yesterday = toLocalISODate(new Date(Date.now() - 86_400_000));
 	const tone = type === "Income" ? "income" : type === "Transfer" ? "transfer" : "expense";
-	const moreCount = [assetId && !isTransfer, entityId, liabilityId, locked.bill && billId].filter(Boolean).length;
+	const moreCount = [assetId && !isTransfer, entityId, liabilityId].filter(Boolean).length;
 
 	return (
 		<>
@@ -576,7 +553,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 				currency={currency}
 				tone={tone}
 				error={errors.amount}
-				autoFocus={!preset.amount && preset.transferDirection !== "account-to-receivable"}
+				autoFocus={preset.transferDirection !== "account-to-receivable"}
 				helper={repaymentHint}
 			/>
 
@@ -786,18 +763,9 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 								clearable
 								emptyMessage="No entities yet. Add them under More › Entities."
 							/>
-							{/* Bills and liabilities are only linked when the form is opened from their
-							    own screen; a liability here means a charge, which a bill can't be. */}
-							{type !== "Expense" ? null : locked.bill ? (
-								<SelectField
-									label="Bill"
-									value={billId}
-									options={billOptions}
-									onChange={setBillId}
-									icon="calendar-clock-outline"
-									locked
-								/>
-							) : locked.liability ? (
+							{/* Liabilities are only linked when the form is opened from their own
+							    screen; here that means a charge. */}
+							{type === "Expense" && locked.liability ? (
 								<SelectField
 									label="Charge on liability"
 									value={liabilityId}
@@ -805,7 +773,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 									onChange={setLiabilityId}
 									icon="credit-card-clock-outline"
 									locked
-									helper="Interest, fees or penalties the lender adds — increases what you owe, pays nothing."
+									helper="Something new you owe, like interest or a late fee. Increases the debt, pays nothing."
 								/>
 							) : null}
 						</View>
@@ -860,7 +828,7 @@ const TransactionFormSheet: React.FC<TransactionFormSheetProps> = ({
 				setMounted(false);
 				onDismiss();
 			}}
-			title={preset.billId ? "Pay bill" : "New transaction"}
+			title="New transaction"
 		>
 			{mounted ? (
 				<FormBody key={session} preset={preset} onCancel={onDismiss} onSubmit={onSubmit} />

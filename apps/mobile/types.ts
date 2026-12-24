@@ -5,7 +5,6 @@ export interface DashboardTotals {
 	currency: string;
 	totalIncome: number;
 	totalExpenses: number;
-	totalUnpaidBills: number;
 	accountBalance: number;
 	assetValue: number;
 	liabilityValue: number;
@@ -198,7 +197,6 @@ export interface Transaction {
 	from_account_id?: number | null;
 	to_account_id?: number | null;
 	envelope_id?: number | null;
-	bill_id?: number | null; // Foreign key to Bill (optional)
 	receivable_id?: number | null;
 	entity_id?: number | null; // Foreign key to Entity (optional)
 }
@@ -215,29 +213,6 @@ export interface Envelope {
 	currency: string;
 	purpose?: string | null;
 	created_at?: string; // ISO date string
-}
-
-/**
- * Bill Status enum
- */
-export type BillStatus = "Pending" | "Paid" | "Overdue";
-
-/**
- * Represents a specific bill instance (obligation event).
- * Corresponds to the 'bills' table/model.
- */
-export interface Bill {
-	id: number;
-	name: string;
-	currency: string;
-	due_date: string; // ISO date string
-	amount: number;
-	paid_amount: number;
-	status: BillStatus;
-	transaction_id?: number | null; // Foreign key to Transaction (when paid)
-	category_id: number; // Foreign key to Category
-	paid_at?: string | null; // ISO date string
-	created_at: string; // ISO date string
 }
 
 /**
@@ -274,7 +249,6 @@ export interface DashboardData {
 		category_name: string;
 		amount: number;
 	}[];
-	upcomingBills: Transaction[];
 }
 
 // Transaction filter type for type-safe filtering
@@ -288,7 +262,6 @@ export type TransactionFilter = {
 	assetId?: number;
 	liabilityId?: number;
 	envelopeId?: number;
-	billId?: number;
 	receivableId?: number;
 	entityId?: number;
 	tagId?: number;
@@ -313,7 +286,6 @@ export type RootStackParamList = {
 	BackupRestore: undefined;
 	Settings: undefined;
 	CategoryDetail: { categoryId: number };
-	Bills: undefined;
 	TransactionDetail: { transactionId: number };
 	AccountDetail: { accountId: number };
 	AssetDetail: { assetId: number };

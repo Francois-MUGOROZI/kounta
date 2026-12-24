@@ -50,6 +50,7 @@ export const getLiabilityTypeIcon = (type?: string | null): IconName =>
 			[["car", "auto"], "car-key"],
 			[["student", "school"], "school-outline"],
 			[["held", "custod", "keeping"], "safe"],
+			[["unpaid"], "calendar-alert"],
 		],
 		"credit-card-clock-outline"
 	);

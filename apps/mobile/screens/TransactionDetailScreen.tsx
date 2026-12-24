@@ -29,7 +29,6 @@ interface Linked {
 	asset?: { id: number; name: string } | null;
 	liability?: { id: number; name: string } | null;
 	envelope?: { id: number; name: string } | null;
-	bill?: { id: number; name: string } | null;
 	receivable?: { id: number; name: string } | null;
 	entity?: { id: number; name: string } | null;
 	tags?: Tag[];
@@ -43,18 +42,17 @@ const loadTransaction = async (db: SQLiteDatabase, id: number): Promise<Linked> 
 	if (!transaction) return { transaction: null };
 	const one = (sql: string, ref?: number | null) =>
 		ref ? db.getFirstAsync<Named>(sql, [ref]) : Promise.resolve(null);
-	const [fromAccount, toAccount, asset, liability, envelope, bill, receivable, entity, tags] = await Promise.all([
+	const [fromAccount, toAccount, asset, liability, envelope, receivable, entity, tags] = await Promise.all([
 		one("SELECT id, name FROM accounts WHERE id = ?", transaction.from_account_id),
 		one("SELECT id, name FROM accounts WHERE id = ?", transaction.to_account_id),
 		one("SELECT id, name FROM assets WHERE id = ?", transaction.asset_id),
 		one("SELECT id, name FROM liabilities WHERE id = ?", transaction.liability_id),
 		one("SELECT id, name FROM envelopes WHERE id = ?", transaction.envelope_id),
-		one("SELECT id, name FROM bills WHERE id = ?", transaction.bill_id),
 		one("SELECT id, title AS name FROM receivables WHERE id = ?", transaction.receivable_id),
 		one("SELECT id, name FROM entities WHERE id = ?", transaction.entity_id),
 		TagRepository.getByTransactionId(db, id),
 	]);
-	return { transaction, fromAccount, toAccount, asset, liability, envelope, bill, receivable, entity, tags };
+	return { transaction, fromAccount, toAccount, asset, liability, envelope, receivable, entity, tags };
 };
 
 const TransactionDetailScreen = () => {
@@ -145,9 +143,6 @@ const TransactionDetailScreen = () => {
 	if (data.liability && !isCharge) {
 		const l = data.liability;
 		links.push({ label: "Liability", value: l.name, icon: "credit-card-clock-outline", onPress: () => navigation.navigate("LiabilityDetail", { liabilityId: l.id }) });
-	}
-	if (data.bill) {
-		links.push({ label: "Bill", value: data.bill.name, icon: "calendar-clock-outline", onPress: () => navigation.navigate("Bills") });
 	}
 	if (data.entity) {
 		const en = data.entity;

@@ -65,10 +65,11 @@ const LiabilityDetailScreen = () => {
 	const { transactionTypes } = useGetTransactionTypes();
 	const breakdown = useMemo(
 		() =>
-			liability
+			// Needs the history: without it everything owed would look borrowed.
+			liability && !loadingTx && transactionTypes.length > 0
 				? liabilityBreakdown(liability, transactions, (id) => transactionTypes.find((t) => t.id === id)?.name)
 				: null,
-		[liability, transactions, transactionTypes]
+		[liability, transactions, loadingTx, transactionTypes]
 	);
 
 	useLayoutEffect(() => {
@@ -180,14 +181,22 @@ const LiabilityDetailScreen = () => {
 
 			{breakdown ? (
 				<StatGrid
-					items={[
-						{ label: "Borrowed", value: formatAmount(breakdown.borrowed, liability.currency) },
-						{ label: "Interest & charges", value: formatAmount(breakdown.charges, liability.currency) },
-						{ label: "Total to repay", value: formatAmount(liability.total_amount, liability.currency) },
-						{ label: "Paid back", value: formatAmount(breakdown.paidBack, liability.currency), tone: "income" },
-						{ label: "Principal left", value: formatAmount(breakdown.principalLeft, liability.currency), tone: paidOff ? "muted" : "expense" },
-						{ label: "Charges left", value: formatAmount(breakdown.chargesLeft, liability.currency), tone: breakdown.chargesLeft > 0 ? "expense" : "muted" },
-					]}
+					items={
+						// Nothing borrowed (e.g. unpaid rent): principal and interest don't apply.
+						breakdown.borrowed <= 0
+							? [
+									{ label: "Total owed", value: formatAmount(liability.total_amount, liability.currency) },
+									{ label: "Paid back", value: formatAmount(breakdown.paidBack, liability.currency), tone: "income" },
+							  ]
+							: [
+									{ label: "Borrowed", value: formatAmount(breakdown.borrowed, liability.currency) },
+									{ label: "Interest & charges", value: formatAmount(breakdown.charges, liability.currency) },
+									{ label: "Total to repay", value: formatAmount(liability.total_amount, liability.currency) },
+									{ label: "Paid back", value: formatAmount(breakdown.paidBack, liability.currency), tone: "income" },
+									{ label: "Principal left", value: formatAmount(breakdown.principalLeft, liability.currency), tone: paidOff ? "muted" : "expense" },
+									{ label: "Charges left", value: formatAmount(breakdown.chargesLeft, liability.currency), tone: breakdown.chargesLeft > 0 ? "expense" : "muted" },
+							  ]
+					}
 				/>
 			) : null}
 

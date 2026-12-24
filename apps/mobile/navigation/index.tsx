@@ -19,7 +19,6 @@ import CategoriesScreen from "../screens/CategoriesScreen";
 import TypesScreen from "../screens/TypesScreen";
 import BackupRestoreScreen from "../screens/BackupRestoreScreen";
 import EnvelopeScreen from "@/screens/EnvelopeScreen";
-import BillsScreen from "../screens/BillsScreen";
 import TransactionDetailScreen from "../screens/TransactionDetailScreen";
 import AccountDetailScreen from "../screens/AccountDetailScreen";
 import AssetDetailScreen from "../screens/AssetDetailScreen";
@@ -160,7 +159,6 @@ const AppNavigator: React.FC = () => {
 				component={BackupRestoreScreen}
 			/>
 			<Stack.Screen name="Settings" component={SettingsScreen} />
-			<Stack.Screen name="Bills" component={BillsScreen} />
 			<Stack.Screen
 				name="TransactionDetail"
 				options={{ title: "Transaction" }}

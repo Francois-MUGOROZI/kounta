@@ -218,12 +218,13 @@ const EntityDetailScreen = () => {
 	};
 
 	const handleLiability = async (values: LiabilityFormValues) => {
-		const { account_id, cash_received, charge_category_id, ...liability } = values;
+		const { account_id, cash_received, charge_category_id, unpaid_expense, ...liability } = values;
 		await createLiability(
 			{ ...liability, created_at: new Date().toISOString() },
 			account_id && cash_received
 				? { accountId: account_id, cashReceived: cash_received, chargeCategoryId: charge_category_id }
-				: undefined
+				: undefined,
+			unpaid_expense
 		);
 		toast.success(`${values.name} added`);
 		setLiabilityFormVisible(false);

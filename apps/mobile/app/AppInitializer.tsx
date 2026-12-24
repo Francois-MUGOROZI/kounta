@@ -4,7 +4,6 @@ import { Text } from "react-native-paper";
 import * as SplashScreen from "expo-splash-screen";
 import { useDatabaseInitialization } from "../database";
 import AppNavigator from "@/navigation";
-import { useCheckOverdueBills } from "@/hooks/useDatabase";
 import EmptyState from "@/components/ui/EmptyState";
 import LaunchScreen from "@/components/LaunchScreen";
 import { spacing, useKTheme } from "@/theme/theme";
@@ -14,13 +13,6 @@ const AppInitializer: React.FC = () => {
 	const theme = useKTheme();
 	const { isInitialized, isInitializing, error, retry } =
 		useDatabaseInitialization();
-	const { checkOverdueBills } = useCheckOverdueBills();
-
-	useEffect(() => {
-		if (isInitialized) {
-			checkOverdueBills();
-		}
-	}, [isInitialized, checkOverdueBills]);
 
 	// Fallback for a start fast enough to skip the launch screen's layout.
 	useEffect(() => {

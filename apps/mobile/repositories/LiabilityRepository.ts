@@ -7,6 +7,25 @@ import { insertTransaction } from "./TransactionRepository";
 /** Default name of the seeded Expense category for liability charges. Never looked up by the app. */
 export const CHARGES_CATEGORY = "Interest & Charges";
 
+type NewLiability = Omit<Liability, "id" | "current_balance">;
+
+/** Inserts a liability owing nothing; its transactions then build up what is owed. */
+async function insertEmpty(db: SQLiteDatabase, liability: NewLiability): Promise<number> {
+	const result = await db.runAsync(
+		`INSERT INTO liabilities (name, liability_type_id, currency, total_amount, current_balance, created_at, notes, entity_id)
+         VALUES (?, ?, ?, 0, 0, ?, ?, ?)`,
+		[
+			liability.name,
+			liability.liability_type_id,
+			liability.currency,
+			liability.created_at ?? new Date().toISOString(),
+			liability.notes ?? null,
+			liability.entity_id ?? null,
+		]
+	);
+	return result.lastInsertRowId;
+}
+
 export const LiabilityRepository = {
 	async getAll(db: SQLiteDatabase): Promise<Liability[]> {
 		return await db.getAllAsync<Liability>(
@@ -87,7 +106,7 @@ export const LiabilityRepository = {
 	 */
 	async createWithLoan(
 		db: SQLiteDatabase,
-		liability: Omit<Liability, "id" | "current_balance">,
+		liability: NewLiability,
 		loan: { accountId: number; cashReceived: number; chargeCategoryId?: number | null }
 	): Promise<void> {
 		const total = liability.total_amount;
@@ -110,25 +129,11 @@ export const LiabilityRepository = {
 		}
 
 		const date = toLocalISODate();
-		const created_at = liability.created_at ?? new Date().toISOString();
 		const entity_id = liability.entity_id ?? null;
 
 		await db.execAsync("BEGIN");
 		try {
-			// Starts at zero: the transactions below build up what is owed.
-			const result = await db.runAsync(
-				`INSERT INTO liabilities (name, liability_type_id, currency, total_amount, current_balance, created_at, notes, entity_id)
-         VALUES (?, ?, ?, 0, 0, ?, ?, ?)`,
-				[
-					liability.name,
-					liability.liability_type_id,
-					liability.currency,
-					created_at,
-					liability.notes ?? null,
-					entity_id,
-				]
-			);
-			const liabilityId = result.lastInsertRowId;
+			const liabilityId = await insertEmpty(db, liability);
 
 			await insertTransaction(db, {
 				description: "",
@@ -152,6 +157,45 @@ export const LiabilityRepository = {
 				});
 			}
 
+			await db.execAsync("COMMIT");
+		} catch (e) {
+			await db.execAsync("ROLLBACK");
+			throw e;
+		}
+		emitEvent(EVENTS.DATA_CHANGED);
+	},
+
+	/**
+	 * Creates a liability for an expense that fell due and wasn't paid (e.g. missed
+	 * rent): the liability, and the expense charged to it on the day it was due —
+	 * in one SQL transaction. Paying it later is a Transfer, so it's only spent once.
+	 */
+	async createWithUnpaidExpense(
+		db: SQLiteDatabase,
+		liability: NewLiability,
+		expense: { categoryId: number; dueDate: string }
+	): Promise<void> {
+		if (!(liability.total_amount > 0)) throw new Error("Enter an amount greater than zero");
+		if (expense.dueDate > toLocalISODate()) {
+			throw new Error("It isn't owed until the due date has arrived");
+		}
+		const expenseType = await db.getFirstAsync<{ id: number }>(
+			"SELECT id FROM transaction_types WHERE name = 'Expense'"
+		);
+		if (!expenseType) throw new Error("Transaction types are missing");
+
+		await db.execAsync("BEGIN");
+		try {
+			const liabilityId = await insertEmpty(db, liability);
+			await insertTransaction(db, {
+				description: liability.name,
+				amount: liability.total_amount,
+				transaction_type_id: expenseType.id,
+				date: expense.dueDate,
+				category_id: expense.categoryId,
+				liability_id: liabilityId,
+				entity_id: liability.entity_id ?? null,
+			});
 			await db.execAsync("COMMIT");
 		} catch (e) {
 			await db.execAsync("ROLLBACK");

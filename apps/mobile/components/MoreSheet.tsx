@@ -7,7 +7,7 @@ import IconBadge from "./ui/IconBadge";
 import type { IconName } from "./ui/icons";
 import { spacing, useKTheme } from "../theme/theme";
 
-export type Destination = "Assets" | "Liabilities" | "Receivables" | "Bills" | "Entities";
+export type Destination = "Assets" | "Liabilities" | "Receivables" | "Entities";
 
 interface Item {
 	label: string;
@@ -21,9 +21,8 @@ const GROUPS: { title: string; items: Item[] }[] = [
 		title: "Wealth",
 		items: [
 			{ label: "Assets", description: "Investments, property & valuables", icon: "diamond-stone", screen: "Assets" },
-			{ label: "Liabilities", description: "Loans and debts you owe", icon: "credit-card-clock-outline", screen: "Liabilities" },
+			{ label: "Liabilities", description: "Loans, debts and missed payments", icon: "credit-card-clock-outline", screen: "Liabilities" },
 			{ label: "Receivables", description: "Money others owe you", icon: "hand-coin-outline", screen: "Receivables" },
-			{ label: "Bills", description: "Upcoming and overdue payments", icon: "calendar-clock-outline", screen: "Bills" },
 			{ label: "Entities", description: "People & organisations", icon: "account-group-outline", screen: "Entities" },
 		],
 	},
