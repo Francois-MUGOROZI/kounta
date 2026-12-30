@@ -12,6 +12,7 @@ import { getCategoryIcon } from "../constants/categoryIcons";
 import { formatAmount } from "../utils/currency";
 import { toLocalISODate } from "../utils/date";
 import { radius, spacing, useKTheme } from "../theme/theme";
+import { buildLiability, loanCharge, validateLiability, type LiabilityDraft } from "./liabilityDraft";
 
 export interface LiabilityFormValues {
 	name: string;
@@ -110,7 +111,7 @@ const Body: React.FC<Omit<LiabilityFormSheetProps, "visible">> = ({
 				})),
 		[accounts, currency]
 	);
-	const interest = accountId && Number(total) > Number(cash) && Number(cash) > 0 ? Number(total) - Number(cash) : 0;
+	const interest = loanCharge({ accountId, total, cash });
 	const categoryOptions = useMemo(
 		() =>
 			[...expenseCategories]
@@ -132,50 +133,32 @@ const Body: React.FC<Omit<LiabilityFormSheetProps, "visible">> = ({
 	};
 
 	const { submit, saving, error } = useSubmit(async () => {
-		const e: Record<string, string> = {};
-		if (!name.trim()) e.name = "Give the liability a name";
-		if (!typeId) e.type = "Choose a type";
-		if (!editing) {
-			if (!currency) e.currency = "Choose a currency";
-			if (!total || isNaN(Number(total)) || Number(total) <= 0) e.total = unpaid ? "Enter the amount you didn't pay" : "Enter the total to repay";
-			if (unpaid) {
-				if (!expenseCategoryId) e.expenseCategory = "Choose a category";
-				if (dueDate > toLocalISODate()) e.dueDate = "It isn't owed until this date arrives";
-			} else if (accountId) {
-				if (!cash || isNaN(Number(cash)) || Number(cash) <= 0) e.cash = "Enter the cash you received";
-				else if (!e.total && Number(cash) > Number(total)) e.cash = "Can't be more than the total to repay";
-				else if (interest > 0 && !chargeCategoryId) e.chargeCategory = "Choose a category for the extra";
-			} else {
-				// An empty balance means nothing has been repaid yet.
-				const owed = balance === "" ? Number(total) : Number(balance);
-				if (balance !== "" && isNaN(owed)) e.balance = "Enter a valid amount";
-				else if (!e.total && owed > Number(total)) e.balance = "Can't be more than the total to repay";
-			}
+		if (editing) {
+			const e: Record<string, string> = {};
+			if (!name.trim()) e.name = "Give the liability a name";
+			if (!typeId) e.type = "Choose a type";
+			setErrors(e);
+			if (Object.keys(e).length) return;
+			await onSubmit({
+				name: name.trim(),
+				liability_type_id: typeId!,
+				// Amounts change through payments, never through edits.
+				currency: liability!.currency,
+				total_amount: liability!.total_amount,
+				current_balance: liability!.current_balance,
+				notes: notes.trim() || null,
+				entity_id: entityId,
+			});
+			return;
 		}
+		const draft: LiabilityDraft = {
+			name, typeId, unpaid, currency, total, balance, accountId, cash,
+			chargeCategoryId, expenseCategoryId, dueDate, entityId, notes,
+		};
+		const e = validateLiability(draft, toLocalISODate());
 		setErrors(e);
 		if (Object.keys(e).length) return;
-		await onSubmit({
-			name: name.trim(),
-			liability_type_id: typeId!,
-			currency: editing ? liability!.currency : currency!,
-			total_amount: editing ? liability!.total_amount : Number(total),
-			current_balance: editing
-				? liability!.current_balance
-				: unpaid || balance === "" || accountId
-				? Number(total)
-				: Number(balance),
-			notes: notes.trim() || null,
-			entity_id: entityId,
-			...(editing
-				? {}
-				: unpaid
-				? { unpaid_expense: { categoryId: expenseCategoryId!, dueDate } }
-				: {
-						account_id: accountId,
-						cash_received: accountId ? Number(cash) : null,
-						charge_category_id: interest > 0 ? chargeCategoryId : null,
-					}),
-		});
+		await onSubmit(buildLiability(draft));
 	});
 
 	return (

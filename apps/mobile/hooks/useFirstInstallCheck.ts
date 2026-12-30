@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { STORAGE_KEYS } from "../constants/storageKeys";
 
 export const useFirstInstallCheck = () => {
 	const [isFirstInstall, setIsFirstInstall] = useState<boolean | null>(null);
@@ -8,7 +9,7 @@ export const useFirstInstallCheck = () => {
 	useEffect(() => {
 		const checkFirstInstall = async () => {
 			try {
-				const flag = await AsyncStorage.getItem("hasInitialized");
+				const flag = await AsyncStorage.getItem(STORAGE_KEYS.hasInitialized);
 				setIsFirstInstall(!flag);
 			} finally {
 				setChecking(false);
@@ -18,7 +19,7 @@ export const useFirstInstallCheck = () => {
 	}, []);
 
 	const markInitialized = async () => {
-		await AsyncStorage.setItem("hasInitialized", "true");
+		await AsyncStorage.setItem(STORAGE_KEYS.hasInitialized, "true");
 		setIsFirstInstall(false);
 	};
 

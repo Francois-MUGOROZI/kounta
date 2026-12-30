@@ -44,6 +44,8 @@ We replaced automated monthly caps with **Event Containers**. This handles high-
 
 Kounta uses a **Point-to-Point** mapping logic. Transactions are the "Bridge" between different IDs.
 
+Every account, asset, receivable, liability and envelope in one transaction must use the same currency. Kounta doesn't convert money, so anything else is refused.
+
 ### **🧩 Logic Matrix**
 
 Receivables are by default transfer transaction types.

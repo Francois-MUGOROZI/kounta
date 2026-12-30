@@ -9,7 +9,7 @@ import { RECEIVABLE_TYPES } from "./ReceivableRow";
 import { RECEIVABLE_TYPE_DEFS } from "../constants/receivableTypes";
 import { getCurrencyPickerOptions } from "../constants/currencies";
 import { Entity, Receivable, ReceivableType } from "../types";
-import { formatAmount } from "../utils/currency";
+import { decimalsError, formatAmount } from "../utils/currency";
 import { toDayKey } from "../utils/date";
 import { radius, spacing, useKTheme } from "../theme/theme";
 
@@ -92,6 +92,10 @@ const Body: React.FC<Omit<ReceivableFormSheetProps, "visible">> = ({
 			if (!currency) e.currency = "Choose a currency";
 			if (!principal || isNaN(Number(principal)) || Number(principal) <= 0)
 				e.principal = "Enter an amount greater than zero";
+			else if (currency) {
+				const wrong = decimalsError(principal, currency);
+				if (wrong) e.principal = wrong;
+			}
 		}
 		if (interest && (isNaN(Number(interest)) || Number(interest) < 0))
 			e.interest = "Enter a valid rate, e.g. 5";

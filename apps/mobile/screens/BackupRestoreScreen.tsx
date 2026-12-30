@@ -14,6 +14,8 @@ import { useClearDatabase } from "../hooks/useDatabase";
 import { useDatabase } from "../database";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { formatShortDate, toLocalISODate } from "../utils/date";
+import { restoreDatabaseFromBackup } from "../utils/restoreDatabaseFromBackup";
+import { STORAGE_KEYS } from "../constants/storageKeys";
 import { radius, spacing, useKTheme } from "../theme/theme";
 
 const DB_PATH = FileSystem.documentDirectory + "SQLite/kounta.db";
@@ -22,15 +24,12 @@ const BACKUP_DIR = FileSystem.documentDirectory + "Backup/";
 // Named by the day it was made; computed per backup so a long-open screen stays accurate.
 const backupPath = () => BACKUP_DIR + toLocalISODate() + "-kounta-backup.db";
 
-// File copies keep the source's modification time, so record when a backup was made.
-const LAST_BACKUP_KEY = "lastBackupAt";
-
 const errorText = (e: unknown, fallback: string) =>
 	e instanceof Error && e.message ? e.message : fallback;
 
 /** Most recent backup made on this device, if any. */
 const findLastBackup = async (): Promise<Date | null> => {
-	const recorded = await AsyncStorage.getItem(LAST_BACKUP_KEY).catch(() => null);
+	const recorded = await AsyncStorage.getItem(STORAGE_KEYS.lastBackup).catch(() => null);
 	if (recorded) return new Date(recorded);
 	// Fall back to the newest file for backups made before this was recorded.
 	const dir = await FileSystem.getInfoAsync(BACKUP_DIR);
@@ -114,7 +113,8 @@ const BackupRestoreScreen: React.FC = () => {
 			// Fold the write-ahead log into the main file so the copy has the latest data.
 			await db.execAsync("PRAGMA wal_checkpoint(TRUNCATE);");
 			await FileSystem.copyAsync({ from: DB_PATH, to: path });
-			await AsyncStorage.setItem(LAST_BACKUP_KEY, new Date().toISOString()).catch(() => {});
+			// File copies keep the source's modification time, so record when the backup was made.
+			await AsyncStorage.setItem(STORAGE_KEYS.lastBackup, new Date().toISOString()).catch(() => {});
 			await loadLastBackup();
 			await Sharing.shareAsync(path, {
 				dialogTitle: "Save your Kounta backup",
@@ -145,9 +145,7 @@ const BackupRestoreScreen: React.FC = () => {
 			if (result.canceled) return;
 			const fileUri = result.assets?.[0]?.uri;
 			if (!fileUri) throw new Error("No file selected");
-			// Empty the write-ahead log first so stale pages can't be replayed over the restored file.
-			await db.execAsync("PRAGMA wal_checkpoint(TRUNCATE);");
-			await FileSystem.copyAsync({ from: fileUri, to: DB_PATH });
+			await restoreDatabaseFromBackup(db, fileUri);
 			setNeedsRestart("Your backup was restored. Close and reopen Kounta to see it.");
 			toast.success("Backup restored — restart Kounta");
 		} catch (e) {

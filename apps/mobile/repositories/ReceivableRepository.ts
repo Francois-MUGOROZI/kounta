@@ -1,5 +1,6 @@
 import { SQLiteDatabase } from "expo-sqlite";
 import { Receivable, ReceivableStatus } from "../types";
+import { assertCurrencyUnchanged } from "./currencyRules";
 import { emitEvent, EVENTS } from "../utils/events";
 
 export const ReceivableRepository = {
@@ -106,6 +107,7 @@ export const ReceivableRepository = {
 		id: number,
 		updates: Partial<Receivable>,
 	): Promise<void> {
+		await assertCurrencyUnchanged(db, "receivables", id, updates.currency);
 		const fields: string[] = [];
 		const values: (string | number | null)[] = [];
 		for (const [key, value] of Object.entries(updates)) {

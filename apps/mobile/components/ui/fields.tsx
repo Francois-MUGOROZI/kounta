@@ -14,6 +14,7 @@ import { BottomSheetTextInput, useBottomSheetInternal } from "@gorhom/bottom-she
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { DatePickerModal } from "react-native-paper-dates";
 import { fontFamily, radius, spacing, useKTheme } from "../../theme/theme";
+import { groupDigits, sanitizeAmount } from "../../utils/amountInput";
 import { currencyLabel, getCurrencyDecimals } from "../../utils/currency";
 import { formatMediumDate, parseLocalDate, toLocalISODate } from "../../utils/date";
 import Dropdown, { Option } from "./Dropdown";
@@ -119,37 +120,12 @@ const FieldHelper: React.FC<{ error?: string | null; helper?: string }> = ({
 
 /* ──────────────────────────── Amount ──────────────────────────── */
 
-/** Keeps digits and at most one decimal separator, capped at `decimals`. */
-export const sanitizeAmount = (text: string, decimals: number): string => {
-	let cleaned = text.replace(/[^0-9.]/g, "");
-	const firstDot = cleaned.indexOf(".");
-	if (firstDot !== -1) {
-		cleaned =
-			cleaned.slice(0, firstDot + 1) +
-			cleaned.slice(firstDot + 1).replace(/\./g, "");
-		if (decimals === 0) {
-			cleaned = cleaned.slice(0, firstDot);
-		} else {
-			const [int, frac] = cleaned.split(".");
-			cleaned = `${int}.${frac.slice(0, decimals)}`;
-		}
-	}
-	// Drop leading zeros ("007" -> "7") but keep "0." while typing decimals.
-	cleaned = cleaned.replace(/^0+(?=\d)/, "");
-	return cleaned.slice(0, 15);
-};
-
-const groupDigits = (raw: string) => {
-	if (!raw) return "";
-	const [int, frac] = raw.split(".");
-	const grouped = (int || "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-	return frac !== undefined ? `${grouped}.${frac}` : grouped;
-};
-
 interface AmountFieldProps {
 	value: string;
 	onChangeText: (raw: string) => void;
 	currency?: string;
+	/** Decimals that can be typed, when the currency may still change. Defaults to the currency's own. */
+	decimals?: number;
 	label?: string;
 	error?: string | null;
 	helper?: string;
@@ -163,6 +139,7 @@ export const AmountField: React.FC<AmountFieldProps> = ({
 	value,
 	onChangeText,
 	currency = "RWF",
+	decimals = getCurrencyDecimals(currency),
 	label = "Amount",
 	error,
 	helper,
@@ -172,7 +149,6 @@ export const AmountField: React.FC<AmountFieldProps> = ({
 }) => {
 	const theme = useKTheme();
 	const inSheet = useBottomSheetInternal(true) !== null;
-	const decimals = getCurrencyDecimals(currency);
 	const display = groupDigits(value);
 	const InputComponent = (inSheet ? BottomSheetTextInput : NativeTextInput) as typeof NativeTextInput;
 

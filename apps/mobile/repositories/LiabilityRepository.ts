@@ -1,7 +1,10 @@
 import { SQLiteDatabase } from "expo-sqlite";
 import { Liability } from "../types";
+import { assertCurrencyUnchanged } from "./currencyRules";
 import { emitEvent, EVENTS } from "../utils/events";
 import { toLocalISODate } from "../utils/date";
+import { roundMoney } from "../utils/money";
+import { inTransaction } from "../db/transaction";
 import { insertTransaction } from "./TransactionRepository";
 
 /** Default name of the seeded Expense category for liability charges. Never looked up by the app. */
@@ -123,7 +126,7 @@ export const LiabilityRepository = {
 			throw new Error("Transaction types are missing");
 		}
 
-		const interest = total - loan.cashReceived;
+		const interest = roundMoney(total - loan.cashReceived);
 		if (interest > 0 && !loan.chargeCategoryId) {
 			throw new Error("Choose a category for the amount owed above the cash received");
 		}
@@ -131,8 +134,7 @@ export const LiabilityRepository = {
 		const date = toLocalISODate();
 		const entity_id = liability.entity_id ?? null;
 
-		await db.execAsync("BEGIN");
-		try {
+		await inTransaction(db, async () => {
 			const liabilityId = await insertEmpty(db, liability);
 
 			await insertTransaction(db, {
@@ -156,12 +158,7 @@ export const LiabilityRepository = {
 					entity_id,
 				});
 			}
-
-			await db.execAsync("COMMIT");
-		} catch (e) {
-			await db.execAsync("ROLLBACK");
-			throw e;
-		}
+		});
 		emitEvent(EVENTS.DATA_CHANGED);
 	},
 
@@ -184,8 +181,7 @@ export const LiabilityRepository = {
 		);
 		if (!expenseType) throw new Error("Transaction types are missing");
 
-		await db.execAsync("BEGIN");
-		try {
+		await inTransaction(db, async () => {
 			const liabilityId = await insertEmpty(db, liability);
 			await insertTransaction(db, {
 				description: liability.name,
@@ -196,11 +192,7 @@ export const LiabilityRepository = {
 				liability_id: liabilityId,
 				entity_id: liability.entity_id ?? null,
 			});
-			await db.execAsync("COMMIT");
-		} catch (e) {
-			await db.execAsync("ROLLBACK");
-			throw e;
-		}
+		});
 		emitEvent(EVENTS.DATA_CHANGED);
 	},
 
@@ -209,6 +201,7 @@ export const LiabilityRepository = {
 		id: number,
 		updates: Partial<Liability>
 	): Promise<void> {
+		await assertCurrencyUnchanged(db, "liabilities", id, updates.currency);
 		const fields: string[] = [];
 		const values: (string | number | null)[] = [];
 		for (const [key, value] of Object.entries(updates)) {

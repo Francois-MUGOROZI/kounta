@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import AppButton from "./AppButton";
 import { FormError } from "./fields";
@@ -25,8 +25,11 @@ export const useSheetSession = (visible: boolean) => {
 export const useSubmit = (handler: () => Promise<void>) => {
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	// A ref, because a second tap can arrive before `saving` has re-rendered.
+	const busy = useRef(false);
 	const submit = useCallback(async () => {
-		if (saving) return;
+		if (busy.current) return;
+		busy.current = true;
 		setSaving(true);
 		setError(null);
 		try {
@@ -35,9 +38,10 @@ export const useSubmit = (handler: () => Promise<void>) => {
 			haptics.error();
 			setError(e instanceof Error ? e.message : "Something went wrong. Please try again.");
 		} finally {
+			busy.current = false;
 			setSaving(false);
 		}
-	}, [handler, saving]);
+	}, [handler]);
 	return { submit, saving, error, setError };
 };
 

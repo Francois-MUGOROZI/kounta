@@ -8,7 +8,11 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "lint": "expo lint"
+    "lint": "expo lint .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import ./tests/setup/register.mjs --test \"tests/**/*.test.ts\"",
+    "check": "npm run typecheck && npm run lint && npm test",
+    "db:capture": "node --import ./tests/setup/register.mjs tests/setup/captureRelease.ts"
   },
   "dependencies": {
     "@expo/metro-runtime": "~5.0.4",
