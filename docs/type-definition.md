@@ -189,22 +189,6 @@ export interface Budget {
 }
 ```
 
-### SavingsGoal
-
-```typescript
-/**
- * Represents a user-defined savings goal.
- */
-export interface SavingsGoal {
-	id: string;
-	name: string;
-	target_amount: number;
-	current_amount: number;
-	target_date?: Date | null;
-	created_at: Date;
-}
-```
-
 ### DashboardData
 
 ```typescript
