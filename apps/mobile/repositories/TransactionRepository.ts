@@ -2,7 +2,10 @@ import { SQLiteDatabase } from "expo-sqlite";
 import { Transaction, TransactionFilter } from "../types";
 import { emitEvent, EVENTS } from "../utils/events";
 import { attachTags } from "./TagRepository";
-import { LOCAL_DAY_SQL, toLocalISODate, parseLocalDate } from "../utils/date";
+import { formatShortDate, LOCAL_DAY_SQL, toLocalISODate } from "../utils/date";
+import { MONEY_SQL, roundMoney } from "../utils/money";
+import { inTransaction } from "../db/transaction";
+import { assertSameCurrency } from "./currencyRules";
 import { receivableCollection, receivableTypeDef } from "../constants/receivableTypes";
 
 // Thousands separators for amounts quoted in validation messages.
@@ -20,24 +23,24 @@ async function applyAccountSideEffects(
 ): Promise<void> {
 	if (typeName === "Income" && toAccountId) {
 		await db.runAsync(
-			"UPDATE accounts SET current_balance = current_balance + ? WHERE id = ?",
+			`UPDATE accounts SET current_balance = ${MONEY_SQL("current_balance + ?")} WHERE id = ?`,
 			[amount, toAccountId]
 		);
 	} else if (typeName === "Expense" && fromAccountId) {
 		await db.runAsync(
-			"UPDATE accounts SET current_balance = current_balance - ? WHERE id = ?",
+			`UPDATE accounts SET current_balance = ${MONEY_SQL("current_balance - ?")} WHERE id = ?`,
 			[amount, fromAccountId]
 		);
 	} else if (typeName === "Transfer") {
 		if (fromAccountId) {
 			await db.runAsync(
-				"UPDATE accounts SET current_balance = current_balance - ? WHERE id = ?",
+				`UPDATE accounts SET current_balance = ${MONEY_SQL("current_balance - ?")} WHERE id = ?`,
 				[amount, fromAccountId]
 			);
 		}
 		if (toAccountId) {
 			await db.runAsync(
-				"UPDATE accounts SET current_balance = current_balance + ? WHERE id = ?",
+				`UPDATE accounts SET current_balance = ${MONEY_SQL("current_balance + ?")} WHERE id = ?`,
 				[amount, toAccountId]
 			);
 		}
@@ -71,11 +74,8 @@ async function buildFallbackDescription(
 	receivableId: number | null | undefined,
 	liabilityId: number | null | undefined
 ): Promise<string> {
-	const formattedDate = parseLocalDate(date).toLocaleDateString(undefined, {
-		month: "short",
-		day: "numeric",
-		year: "numeric",
-	});
+	// Same on every phone, whatever its language: this text is stored.
+	const formattedDate = formatShortDate(date);
 
 	if (categoryId) {
 		const category = await db.getFirstAsync<{ name: string }>(
@@ -131,13 +131,13 @@ async function applyLiabilitySideEffect(
 	if (movement === "repay") {
 		// amount has already been validated to not exceed current_balance
 		await db.runAsync(
-			"UPDATE liabilities SET current_balance = current_balance - ? WHERE id = ?",
+			`UPDATE liabilities SET current_balance = ${MONEY_SQL("current_balance - ?")} WHERE id = ?`,
 			[amount, liabilityId]
 		);
 	} else {
 		// Borrowing and interest both add to what is owed
 		await db.runAsync(
-			"UPDATE liabilities SET current_balance = current_balance + ?, total_amount = total_amount + ? WHERE id = ?",
+			`UPDATE liabilities SET current_balance = ${MONEY_SQL("current_balance + ?")}, total_amount = ${MONEY_SQL("total_amount + ?")} WHERE id = ?`,
 			[amount, amount, liabilityId]
 		);
 	}
@@ -149,7 +149,7 @@ async function applyEnvelopeSideEffect(
 	envelopeId: number
 ): Promise<void> {
 	await db.runAsync(
-		"UPDATE envelopes SET current_balance = current_balance - ? WHERE id = ?",
+		`UPDATE envelopes SET current_balance = ${MONEY_SQL("current_balance - ?")} WHERE id = ?`,
 		[amount, envelopeId]
 	);
 }
@@ -171,32 +171,32 @@ async function applyAssetSideEffect(
 		if (existingAsset && existingAsset.initial_cost === 0) {
 			// Initial acquisition
 			await db.runAsync(
-				"UPDATE assets SET initial_cost = ?, current_valuation = ? WHERE id = ? AND initial_cost = 0",
+				`UPDATE assets SET initial_cost = ?, current_valuation = ? WHERE id = ? AND initial_cost = 0`,
 				[amount, amount, assetId]
 			);
 		} else {
 			// Subsequent contribution
 			await db.runAsync(
-				"UPDATE assets SET contributions = contributions + ?, current_valuation = current_valuation + ? WHERE id = ?",
+				`UPDATE assets SET contributions = ${MONEY_SQL("contributions + ?")}, current_valuation = ${MONEY_SQL("current_valuation + ?")} WHERE id = ?`,
 				[amount, amount, assetId]
 			);
 		}
 	} else if (typeName === "Transfer" && toAccountId && !fromAccountId) {
 		// Divestment: Asset → Bank Account
 		await db.runAsync(
-			"UPDATE assets SET withdrawals = withdrawals + ?, current_valuation = CASE WHEN current_valuation - ? < 0 THEN 0 ELSE current_valuation - ? END WHERE id = ?",
-			[amount, amount, amount, assetId]
+			`UPDATE assets SET withdrawals = ${MONEY_SQL("withdrawals + ?")}, current_valuation = MAX(0, ${MONEY_SQL("current_valuation - ?")}) WHERE id = ?`,
+			[amount, amount, assetId]
 		);
 	} else if (typeName === "Transfer" && !fromAccountId && !toAccountId) {
 		// Reinvestment: money stays inside the asset
 		await db.runAsync(
-			"UPDATE assets SET reinvestments = reinvestments + ?, current_valuation = current_valuation + ? WHERE id = ?",
+			`UPDATE assets SET reinvestments = ${MONEY_SQL("reinvestments + ?")}, current_valuation = ${MONEY_SQL("current_valuation + ?")} WHERE id = ?`,
 			[amount, amount, assetId]
 		);
 	} else if (typeName === "Income" && !toAccountId) {
 		// Legacy: Reinvestment via Income type (backwards compat)
 		await db.runAsync(
-			"UPDATE assets SET reinvestments = reinvestments + ?, current_valuation = current_valuation + ? WHERE id = ?",
+			`UPDATE assets SET reinvestments = ${MONEY_SQL("reinvestments + ?")}, current_valuation = ${MONEY_SQL("current_valuation + ?")} WHERE id = ?`,
 			[amount, amount, assetId]
 		);
 	}
@@ -257,7 +257,7 @@ async function applyReceivableSideEffect(
 	} else {
 		// Collection: Receivable → Account (Transfer or Income)
 		// amount has already been validated to not exceed current_balance
-		const newBalance = Math.max(0, receivable.current_balance - amount);
+		const newBalance = Math.max(0, roundMoney(receivable.current_balance - amount));
 		const newStatus = newBalance === 0 ? "Settled" : "Active";
 		await db.runAsync(
 			"UPDATE receivables SET current_balance = ?, status = ? WHERE id = ?",
@@ -290,7 +290,7 @@ function liabilityMovementFor(
 
 // ─── Transaction writer ───────────────────────────────────────────────────────
 // Validates and writes one transaction with its side effects. Must run inside
-// an open SQL transaction; callers own BEGIN/COMMIT and the change event.
+// `inTransaction`; callers own that and the change event.
 
 export async function insertTransaction(
 	db: SQLiteDatabase,
@@ -312,6 +312,10 @@ export async function insertTransaction(
 	} = transaction;
 	let entity_id = requestedEntityId;
 
+	if (!Number.isFinite(amount) || amount <= 0) {
+		throw new Error("Enter an amount greater than zero");
+	}
+
 	// ── Step 1: Resolve transaction type name ─────────────────────────────
 	const typeRow = await db.getFirstAsync<{ name: string }>(
 		"SELECT name FROM transaction_types WHERE id = ?",
@@ -321,6 +325,10 @@ export async function insertTransaction(
 		throw new Error(`Unknown transaction type id: ${transaction_type_id}`);
 	}
 	const typeName = typeRow.name;
+
+	await assertSameCurrency(db, {
+		from_account_id, to_account_id, asset_id, receivable_id, liability_id, envelope_id,
+	});
 
 	const description = rawDescription.trim()
 		? rawDescription.trim()
@@ -348,6 +356,7 @@ export async function insertTransaction(
 		if (!receivable) {
 			throw new Error(`Receivable #${receivable_id} not found`);
 		}
+		receivable.current_balance = roundMoney(receivable.current_balance);
 
 		receivableMovement = receivableMovementFor(typeName, receivable.type, from_account_id, to_account_id);
 		if (asset_id) {
@@ -390,7 +399,7 @@ export async function insertTransaction(
 				);
 			}
 			if (amount > receivable.current_balance) {
-				const interestPortion = amount - receivable.current_balance;
+				const interestPortion = roundMoney(amount - receivable.current_balance);
 				throw new Error(
 					`Payment (${fmt(amount)}) exceeds remaining balance (${fmt(receivable.current_balance)}). ` +
 					`Record ${fmt(receivable.current_balance)} as the principal payment, ` +
@@ -403,34 +412,22 @@ export async function insertTransaction(
 	let liabilityMovement: LiabilityMovement | null = null;
 
 	if (liability_id) {
-		const liability = await db.getFirstAsync<{ current_balance: number; currency: string }>(
-			"SELECT current_balance, currency FROM liabilities WHERE id = ?",
+		const liability = await db.getFirstAsync<{ current_balance: number }>(
+			"SELECT current_balance FROM liabilities WHERE id = ?",
 			[liability_id]
 		);
 		if (!liability) {
 			throw new Error(`Liability #${liability_id} not found`);
 		}
+		liability.current_balance = roundMoney(liability.current_balance);
 
 		liabilityMovement = liabilityMovementFor(typeName, from_account_id, to_account_id);
 		if (liabilityMovement === "charge" && envelope_id) {
 			throw new Error("A liability charge isn't paid from anything, so it can't use an envelope");
 		}
 
-		const accountId = from_account_id ?? to_account_id;
-		if (accountId) {
-			const account = await db.getFirstAsync<{ currency: string }>(
-				"SELECT currency FROM accounts WHERE id = ?",
-				[accountId]
-			);
-			if (account && account.currency !== liability.currency) {
-				throw new Error(
-					`The account is in ${account.currency} but the liability is in ${liability.currency}`
-				);
-			}
-		}
-
 		if (liabilityMovement === "repay" && amount > liability.current_balance) {
-			const excess = amount - liability.current_balance;
+			const excess = roundMoney(amount - liability.current_balance);
 			throw new Error(
 				`Payment (${fmt(amount)}) exceeds what you still owe (${fmt(liability.current_balance)}). ` +
 				`Use Add charge on the liability for the extra ${fmt(excess)} first, then record the payment.`
@@ -631,17 +628,11 @@ export const TransactionRepository = {
 		transaction: Omit<Transaction, "id">,
 		tags: string[] = []
 	): Promise<number> {
-		let insertedId = 0;
-
-		await db.execAsync("BEGIN");
-		try {
-			insertedId = await insertTransaction(db, transaction);
-			await attachTags(db, insertedId, tags);
-			await db.execAsync("COMMIT");
-		} catch (e) {
-			await db.execAsync("ROLLBACK");
-			throw e;
-		}
+		const insertedId = await inTransaction(db, async () => {
+			const id = await insertTransaction(db, transaction);
+			await attachTags(db, id, tags);
+			return id;
+		});
 
 		// Notify UI only after a confirmed commit
 		emitEvent(EVENTS.DATA_CHANGED);

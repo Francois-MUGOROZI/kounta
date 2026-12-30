@@ -7,7 +7,7 @@ import { FormActions, useSheetSession, useSubmit } from "./ui/form";
 import { getCurrencyPickerOptions } from "../constants/currencies";
 import { getAccountTypeIcon } from "../constants/typeIcons";
 import { Account, AccountType } from "../types";
-import { formatAmount } from "../utils/currency";
+import { decimalsError, formatAmount } from "../utils/currency";
 import { radius, spacing, useKTheme } from "../theme/theme";
 
 export interface AccountFormValues {
@@ -55,6 +55,10 @@ const Body: React.FC<Omit<AccountFormSheetProps, "visible">> = ({
 		if (!typeId) e.type = "Choose a type";
 		if (!editing && !currency) e.currency = "Choose a currency";
 		if (!editing && opening !== "" && isNaN(Number(opening))) e.opening = "Enter a valid amount";
+		else if (!editing && currency) {
+			const wrong = decimalsError(opening, currency);
+			if (wrong) e.opening = wrong;
+		}
 		setErrors(e);
 		if (Object.keys(e).length) return;
 		await onSubmit({

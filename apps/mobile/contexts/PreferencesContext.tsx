@@ -13,6 +13,7 @@ import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { LightTheme, DarkTheme, AppTheme } from "../theme/theme";
 import { CurrencyDisplay, setCurrencyDisplay } from "../utils/currency";
+import { STORAGE_KEYS } from "../constants/storageKeys";
 
 export type ThemePreference = "system" | "light" | "dark";
 
@@ -41,12 +42,6 @@ const PreferencesContext = createContext<PreferencesValue>({
 
 export const usePreferences = () => useContext(PreferencesContext);
 
-const THEME_KEY = "appThemePreference";
-// Older builds stored an explicit "light" | "dark" under this key.
-const LEGACY_THEME_KEY = "appTheme";
-const CURRENCY_DISPLAY_KEY = "currencyDisplay";
-const ACTIVE_CURRENCY_KEY = "activeCurrency";
-
 export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
 	children,
 }) => {
@@ -59,10 +54,10 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
 		const load = async () => {
 			try {
 				const [stored, legacy, display, active] = await Promise.all([
-					AsyncStorage.getItem(THEME_KEY),
-					AsyncStorage.getItem(LEGACY_THEME_KEY),
-					AsyncStorage.getItem(CURRENCY_DISPLAY_KEY),
-					AsyncStorage.getItem(ACTIVE_CURRENCY_KEY),
+					AsyncStorage.getItem(STORAGE_KEYS.theme),
+					AsyncStorage.getItem(STORAGE_KEYS.legacyTheme),
+					AsyncStorage.getItem(STORAGE_KEYS.currencyDisplay),
+					AsyncStorage.getItem(STORAGE_KEYS.activeCurrency),
 				]);
 				if (active) setActiveCurrencyState(active);
 				if (stored === "light" || stored === "dark" || stored === "system") {
@@ -82,17 +77,17 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
 
 	const setThemePreference = useCallback((next: ThemePreference) => {
 		setThemePreferenceState(next);
-		AsyncStorage.setItem(THEME_KEY, next).catch(() => {});
+		AsyncStorage.setItem(STORAGE_KEYS.theme, next).catch(() => {});
 	}, []);
 
 	const setCurrencyDisplayPreference = useCallback((next: CurrencyDisplay) => {
 		setCurrencyDisplayState(next);
-		AsyncStorage.setItem(CURRENCY_DISPLAY_KEY, next).catch(() => {});
+		AsyncStorage.setItem(STORAGE_KEYS.currencyDisplay, next).catch(() => {});
 	}, []);
 
 	const setActiveCurrency = useCallback((next: string) => {
 		setActiveCurrencyState(next);
-		AsyncStorage.setItem(ACTIVE_CURRENCY_KEY, next).catch(() => {});
+		AsyncStorage.setItem(STORAGE_KEYS.activeCurrency, next).catch(() => {});
 	}, []);
 
 	// Formatting helpers read this module-level setting; update it before the

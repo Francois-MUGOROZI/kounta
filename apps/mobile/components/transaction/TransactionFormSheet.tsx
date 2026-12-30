@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { Text } from "react-native-paper";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
@@ -16,7 +16,7 @@ import {
 import type { Option } from "../ui/Dropdown";
 import type { IconName } from "../ui/icons";
 import { radius, spacing, useKTheme } from "../../theme/theme";
-import { Transaction } from "../../types";
+import type { Account, Transaction } from "../../types";
 import { formatAmount } from "../../utils/currency";
 import { toLocalISODate } from "../../utils/date";
 import { getCategoryIcon } from "../../constants/categoryIcons";
@@ -32,17 +32,19 @@ import { useGetEntities } from "../../hooks/entity/useGetEntities";
 import { useGetTags } from "../../hooks/tag/useGetTags";
 import TagField from "./TagField";
 import { receivableCollection } from "../../constants/receivableTypes";
-
-export type TransactionKindName = "Expense" | "Income" | "Transfer";
-
-export type TransferDirection =
-	| "account-to-account"
-	| "account-to-asset"
-	| "asset-to-account"
-	| "reinvest-into-asset"
-	| "account-to-receivable"
-	| "receivable-to-account"
-	| "account-to-liability";
+import {
+	alignCurrency,
+	buildTransaction,
+	directionHasFrom,
+	draftShape,
+	typableDecimals,
+	validateDraft,
+	type CurrencyField,
+	type DraftErrors,
+	type TransactionDraft,
+	type TransactionKindName,
+	type TransferDirection,
+} from "./transactionDraft";
 
 export interface TransactionPreset {
 	type?: TransactionKindName;
@@ -79,10 +81,6 @@ interface FormBodyProps {
 	onSubmit: (tx: Omit<Transaction, "id">, successMessage: string, tags: string[]) => Promise<void>;
 }
 
-type Errors = Partial<
-	Record<"amount" | "category" | "account" | "from" | "to" | "asset" | "receivable" | "liability", string>
->;
-
 const TRANSFER_MESSAGES: Record<TransferDirection, string> = {
 	"account-to-account": "Transfer saved",
 	"account-to-asset": "Investment recorded",
@@ -100,9 +98,6 @@ const successMessageFor = (type: TransactionKindName, direction: TransferDirecti
 
 // Remembers the account last used per type so the next entry is one tap shorter.
 const lastAccount: Partial<Record<TransactionKindName, number>> = {};
-
-const toId = (v: string | number | null | undefined) =>
-	v === null || v === undefined || v === "" ? undefined : Number(v);
 
 /** Form content — mounted only while the sheet is open so lookups don't run in the background. */
 const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
@@ -152,10 +147,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 	const [amount, setAmount] = useState("");
 	const [categoryId, setCategoryId] = useState<number | null>(preset.categoryId ?? null);
 	const initialType = preset.type ?? "Expense";
-	const transferFromSide =
-		["account-to-account", "account-to-asset", "account-to-receivable", "account-to-liability"].includes(
-			preset.transferDirection ?? "account-to-account"
-		);
+	const transferFromSide = directionHasFrom(preset.transferDirection ?? "account-to-account");
 	const [fromAccountId, setFromAccountId] = useState<number | null>(
 		initialType === "Expense"
 			? preset.accountId ?? lastAccount.Expense ?? null
@@ -182,23 +174,83 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 		!!(preset.entityId || preset.liabilityId || (preset.assetId && preset.type !== "Transfer"))
 	);
 	const isLockedAccount = (id: number | null) => locked.account && id != null && id === preset.accountId;
-	const [errors, setErrors] = useState<Errors>({});
+	const [errors, setErrors] = useState<DraftErrors>({});
 	const [submitError, setSubmitError] = useState<string | null>(null);
 	const [saving, setSaving] = useState(false);
+	// A ref, because a second tap can arrive before `saving` has re-rendered.
+	const busy = useRef(false);
 	const [attempted, setAttempted] = useState(false);
 
 	const typeId = transactionTypes.find((t) => t.name === type)?.id;
 
-	const accountOptions = useMemo<Option<number>[]>(
-		() =>
-			accounts.map((a) => ({
-				value: a.id,
-				label: a.name,
-				trailing: formatAmount(a.current_balance, a.currency),
-				icon: "wallet-outline",
-			})),
-		[accounts]
+	const picked: TransactionDraft = {
+		type,
+		direction,
+		amount,
+		description,
+		date,
+		categoryId,
+		fromAccountId,
+		toAccountId,
+		assetId,
+		receivableId,
+		envelopeId,
+		liabilityId,
+		entityId,
+		liabilityLocked: locked.liability,
+		receivableLocked: locked.receivable,
+	};
+	// Everything in a transaction shares one currency: only matching picks and options remain.
+	const sources: Record<CurrencyField, { id: number; currency: string }[]> = {
+		fromAccountId: accounts,
+		toAccountId: accounts,
+		assetId: assets,
+		receivableId: receivables,
+		liabilityId: liabilities,
+		envelopeId: envelopes,
+	};
+	const { draft, currency: chosenCurrency, requiredFor } = alignCurrency(
+		picked,
+		(field, id) => sources[field].find((item) => item.id === id)?.currency,
+		(field) =>
+			field === "fromAccountId" || field === "toAccountId"
+				? isLockedAccount(picked[field])
+				: { assetId: locked.asset, receivableId: locked.receivable, liabilityId: locked.liability, envelopeId: locked.envelope }[field]
 	);
+	const inCurrency = <T extends { currency: string }>(items: T[], required: string | undefined) =>
+		required ? items.filter((item) => item.currency === required) : items;
+	const fromCurrency = requiredFor("fromAccountId");
+	const toCurrency = requiredFor("toAccountId");
+	const assetCurrency = requiredFor("assetId");
+	const receivableCurrency = requiredFor("receivableId");
+	const liabilityCurrency = requiredFor("liabilityId");
+	const envelopeCurrency = requiredFor("envelopeId");
+	/** "No RWF accounts yet…" when only RWF would fit, otherwise "No accounts yet…". */
+	const noneYet = (what: string, required: string | undefined, where: string) =>
+		`No ${required ? `${required} ` : ""}${what} yet. Add one ${where}.`;
+
+	const {
+		isTransfer,
+		isLiabilityCharge,
+		isReceivableIncome,
+		showFrom,
+		showTo,
+		showAssetForTransfer,
+		showReceivable,
+		showLiabilityForTransfer,
+	} = draftShape(draft);
+
+	const accountOption = (a: Account): Option<number> => ({
+		value: a.id,
+		label: a.name,
+		trailing: formatAmount(a.current_balance, a.currency),
+		icon: "wallet-outline",
+	});
+	const fromAccountOptions = inCurrency(accounts, fromCurrency).map(accountOption);
+	const toAccountOptions = inCurrency(accounts, toCurrency)
+		// Money can't move from an account to itself.
+		.filter((a) => a.id !== draft.fromAccountId || a.id === draft.toAccountId || !showFrom)
+		.map(accountOption);
 
 	const categoryOptions = useMemo<Option<number>[]>(
 		() =>
@@ -215,19 +267,19 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 
 	const assetOptions = useMemo<Option<number>[]>(
 		() =>
-			assets.map((a) => ({
+			inCurrency(assets, assetCurrency).map((a) => ({
 				value: a.id,
 				label: a.name,
 				trailing: formatAmount(a.current_valuation, a.currency),
 				icon: "diamond-stone",
 			})),
-		[assets]
+		[assets, assetCurrency]
 	);
 
 	const receivableOptions = useMemo<Option<number>[]>(() => {
 		// Lending applies to Pending receivables; repayments to Active ones.
 		const status = direction === "account-to-receivable" ? "Pending" : "Active";
-		return receivables
+		return inCurrency(receivables, receivableCurrency)
 			.filter((r) => r.status === status)
 			// Collections on earned-income receivables are recorded as Income, not here.
 			.filter((r) => status === "Pending" || r.id === preset.receivableId || receivableCollection(r.type) === "transfer")
@@ -240,22 +292,22 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 						: `Outstanding ${formatAmount(r.current_balance, r.currency)}`,
 				icon: "hand-coin-outline",
 			}));
-	}, [receivables, direction, preset.receivableId]);
+	}, [receivables, receivableCurrency, direction, preset.receivableId]);
 
 	const envelopeOptions = useMemo<Option<number>[]>(
 		() =>
-			envelopes.map((e) => ({
+			inCurrency(envelopes, envelopeCurrency).map((e) => ({
 				value: e.id,
 				label: e.name,
 				trailing: formatAmount(e.current_balance, e.currency),
 				icon: "email-outline",
 			})),
-		[envelopes]
+		[envelopes, envelopeCurrency]
 	);
 
 	const liabilityOptions = useMemo<Option<number>[]>(
 		() =>
-			liabilities
+			inCurrency(liabilities, liabilityCurrency)
 				// Only debts with something left to pay back, plus one opened from its own page.
 				.filter((l) => l.current_balance > 0 || l.id === preset.liabilityId)
 				.map((l) => ({
@@ -264,7 +316,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 					trailing: formatAmount(l.current_balance, l.currency),
 					icon: "credit-card-clock-outline",
 				})),
-		[liabilities, preset.liabilityId]
+		[liabilities, liabilityCurrency, preset.liabilityId]
 	);
 
 	const entityOptions = useMemo<Option<number>[]>(
@@ -280,42 +332,14 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 	const tagSuggestions = useMemo(() => existingTags.map((t) => t.name), [existingTags]);
 	const categoryNames = useMemo(() => categories.map((c) => c.name), [categories]);
 
-	const isTransfer = type === "Transfer";
-	// An expense on a liability is a charge (interest, fee, penalty): it adds to the debt, no account pays it.
-	// Only possible when opened from a liability's page ("Add charge").
-	const isLiabilityCharge = type === "Expense" && locked.liability && !!liabilityId;
-	const showFrom =
-		!isTransfer
-			? type === "Expense" && !isLiabilityCharge
-			: ["account-to-account", "account-to-asset", "account-to-receivable", "account-to-liability"].includes(direction);
-	const showTo =
-		!isTransfer
-			? type === "Income"
-			: ["account-to-account", "asset-to-account", "receivable-to-account"].includes(direction);
-	const showAssetForTransfer =
-		isTransfer &&
-		["account-to-asset", "asset-to-account", "reinvest-into-asset"].includes(direction);
-	const isReceivableIncome = type === "Income" && locked.receivable && !!receivableId;
-	const showReceivable =
-		isReceivableIncome ||
-		(isTransfer && ["account-to-receivable", "receivable-to-account"].includes(direction));
-	const showLiabilityForTransfer = isTransfer && direction === "account-to-liability";
-
-	const currency = useMemo(() => {
-		// A charge is in the liability's currency; any remembered account is ignored.
-		const acc = isLiabilityCharge ? undefined : accounts.find((a) => a.id === (fromAccountId ?? toAccountId));
-		if (acc) return acc.currency;
-		const ast = assets.find((a) => a.id === assetId);
-		if (ast) return ast.currency;
-		const rcv = receivables.find((r) => r.id === receivableId);
-		if (rcv) return rcv.currency;
-		const lia = liabilities.find((l) => l.id === liabilityId);
-		if (lia) return lia.currency;
-		// Nothing chosen yet: use the currency most accounts are in.
+	// Nothing chosen yet: show the currency most accounts are in.
+	const usualCurrency = useMemo(() => {
 		const counts: Record<string, number> = {};
 		accounts.forEach((a) => (counts[a.currency] = (counts[a.currency] ?? 0) + 1));
 		return Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] ?? "RWF";
-	}, [accounts, assets, receivables, liabilities, fromAccountId, toAccountId, assetId, receivableId, liabilityId, isLiabilityCharge]);
+	}, [accounts]);
+	const currency = chosenCurrency ?? usualCurrency;
+	const decimals = useMemo(() => typableDecimals([currency, ...accounts.map((a) => a.currency)]), [currency, accounts]);
 
 	// With a single account there's nothing to choose (account-to-account needs two).
 	useEffect(() => {
@@ -327,35 +351,25 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 
 	// Lending must equal the principal — prefill it so the user doesn't have to.
 	useEffect(() => {
-		if (direction !== "account-to-receivable" || !receivableId) return;
-		const rcv = receivables.find((r) => r.id === receivableId);
+		if (direction !== "account-to-receivable" || !draft.receivableId) return;
+		const rcv = receivables.find((r) => r.id === draft.receivableId);
 		if (rcv) setAmount(String(rcv.principal));
-	}, [direction, receivableId, receivables]);
+	}, [direction, draft.receivableId, receivables]);
 
 	const repaymentHint = useMemo(() => {
 		if (isReceivableIncome) {
-			const rcv = receivables.find((r) => r.id === receivableId);
+			const rcv = receivables.find((r) => r.id === draft.receivableId);
 			return rcv ? `Outstanding: ${formatAmount(rcv.current_balance, rcv.currency)}` : undefined;
 		}
 		if (!isTransfer) return undefined;
 		if (direction === "account-to-liability") {
-			const lia = liabilities.find((l) => l.id === liabilityId);
+			const lia = liabilities.find((l) => l.id === draft.liabilityId);
 			return lia ? `Still owed: ${formatAmount(lia.current_balance, lia.currency)}` : undefined;
 		}
 		if (direction !== "receivable-to-account") return undefined;
-		const rcv = receivables.find((r) => r.id === receivableId);
+		const rcv = receivables.find((r) => r.id === draft.receivableId);
 		return rcv ? `Outstanding: ${formatAmount(rcv.current_balance, rcv.currency)}` : undefined;
-	}, [direction, isTransfer, isReceivableIncome, receivables, receivableId, liabilities, liabilityId]);
-
-	const currencyMismatch = useMemo(() => {
-		if (!isTransfer || direction !== "account-to-account") return false;
-		const a = accounts.find((x) => x.id === fromAccountId);
-		const b = accounts.find((x) => x.id === toAccountId);
-		return !!a && !!b && a.currency !== b.currency;
-	}, [isTransfer, direction, accounts, fromAccountId, toAccountId]);
-
-	const directionHasFrom = (d: TransferDirection) =>
-		["account-to-account", "account-to-asset", "account-to-receivable", "account-to-liability"].includes(d);
+	}, [direction, isTransfer, isReceivableIncome, receivables, draft.receivableId, liabilities, draft.liabilityId]);
 
 	/** Puts the locked account on the side the type/direction uses. */
 	const placeLockedAccount = (nextType: TransactionKindName, nextDirection: TransferDirection) => {
@@ -425,104 +439,34 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 		[]
 	);
 
-	const validate = (): Errors => {
-		const e: Errors = {};
-		const value = Number(amount);
-		if (!amount || isNaN(value) || value <= 0) e.amount = "Enter an amount greater than zero";
-		if (isTransfer) {
-			if (showFrom && !fromAccountId) e.from = "Choose the account money leaves";
-			if (showTo && !toAccountId) e.to = "Choose the account money goes to";
-			if (direction === "account-to-account" && fromAccountId && fromAccountId === toAccountId)
-				e.to = "Pick a different account";
-			if (showAssetForTransfer && !assetId) e.asset = "Choose an asset";
-			if (showReceivable && !receivableId) e.receivable = "Choose a receivable";
-			if (showLiabilityForTransfer && !liabilityId) e.liability = "Choose a liability";
-		} else {
-			if (!categoryId) e.category = "Choose a category";
-			if (!isLiabilityCharge && !fromAccountId && !toAccountId) e.account = "Choose an account";
-		}
-		return e;
-	};
-
 	// Re-validate live once the user has tried to save.
 	useEffect(() => {
-		if (attempted) setErrors(validate());
+		if (attempted) setErrors(validateDraft(draft, currency));
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [attempted, amount, categoryId, fromAccountId, toAccountId, assetId, receivableId, liabilityId, direction, type]);
+	}, [attempted, amount, currency, categoryId, draft.fromAccountId, draft.toAccountId, draft.assetId, draft.receivableId, draft.liabilityId, direction, type]);
 
 	const handleSave = async () => {
+		if (busy.current) return;
 		setAttempted(true);
 		setSubmitError(null);
-		const e = validate();
+		const e = validateDraft(draft, currency);
 		setErrors(e);
 		if (Object.keys(e).length > 0 || !typeId) {
 			haptics.warning();
 			return;
 		}
 
-		let from: number | undefined;
-		let to: number | undefined;
-		let asset: number | undefined;
-		let receivable: number | undefined;
-
-		if (isTransfer) {
-			if (direction === "account-to-account") {
-				from = toId(fromAccountId);
-				to = toId(toAccountId);
-			} else if (direction === "account-to-asset") {
-				from = toId(fromAccountId);
-				asset = toId(assetId);
-			} else if (direction === "asset-to-account") {
-				to = toId(toAccountId);
-				asset = toId(assetId);
-			} else if (direction === "reinvest-into-asset") {
-				asset = toId(assetId);
-			} else if (direction === "account-to-receivable") {
-				from = toId(fromAccountId);
-				receivable = toId(receivableId);
-			} else if (direction === "receivable-to-account") {
-				to = toId(toAccountId);
-				receivable = toId(receivableId);
-			} else {
-				from = toId(fromAccountId);
-			}
-		} else if (type === "Income") {
-			to = toId(toAccountId);
-			if (isReceivableIncome) receivable = toId(receivableId);
-			else asset = toId(assetId);
-		} else {
-			from = isLiabilityCharge ? undefined : toId(fromAccountId);
-			asset = toId(assetId);
-		}
-
+		busy.current = true;
 		setSaving(true);
 		try {
-			await onSubmit(
-				{
-					description: description.trim(),
-					amount: Number(amount),
-					transaction_type_id: typeId,
-					from_account_id: from,
-					to_account_id: to,
-					category_id: !isTransfer ? toId(categoryId) ?? null : null,
-					date,
-					asset_id: asset,
-					receivable_id: receivable,
-					liability_id: isLiabilityCharge || showLiabilityForTransfer ? toId(liabilityId) : undefined,
-					envelope_id: type === "Expense" && !isLiabilityCharge ? toId(envelopeId) : undefined,
-					// Receivable transactions always take the receivable's entity (set by the repository).
-					entity_id: !isTransfer && !isReceivableIncome ? toId(entityId) : undefined,
-				},
-				isReceivableIncome
-					? "Collection recorded"
-					: successMessageFor(type, direction),
-				tags
-			);
-			if (type === "Expense" && from) lastAccount.Expense = from;
-			if (type === "Income" && to) lastAccount.Income = to;
+			const tx = buildTransaction(draft, typeId);
+			await onSubmit(tx, isReceivableIncome ? "Collection recorded" : successMessageFor(type, direction), tags);
+			if (type === "Expense" && tx.from_account_id) lastAccount.Expense = tx.from_account_id;
+			if (type === "Income" && tx.to_account_id) lastAccount.Income = tx.to_account_id;
 		} catch (err) {
 			setSubmitError(err instanceof Error ? err.message : "Could not save the transaction");
 		} finally {
+			busy.current = false;
 			setSaving(false);
 		}
 	};
@@ -530,7 +474,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 	const today = toLocalISODate();
 	const yesterday = toLocalISODate(new Date(Date.now() - 86_400_000));
 	const tone = type === "Income" ? "income" : type === "Transfer" ? "transfer" : "expense";
-	const moreCount = [assetId && !isTransfer, entityId, liabilityId].filter(Boolean).length;
+	const moreCount = [draft.assetId && !isTransfer, entityId, liabilityId].filter(Boolean).length;
 
 	return (
 		<>
@@ -551,6 +495,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 				value={amount}
 				onChangeText={setAmount}
 				currency={currency}
+				decimals={decimals}
 				tone={tone}
 				error={errors.amount}
 				autoFocus={preset.transferDirection !== "account-to-receivable"}
@@ -582,13 +527,13 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 			{showFrom ? (
 				<SelectField
 					label={isTransfer ? "From account" : "Paid from"}
-					value={fromAccountId}
-					options={accountOptions}
+					value={draft.fromAccountId}
+					options={fromAccountOptions}
 					onChange={setFromAccountId}
 					icon="wallet-outline"
-					locked={isLockedAccount(fromAccountId)}
+					locked={isLockedAccount(draft.fromAccountId)}
 					error={errors.from ?? (type === "Expense" ? errors.account : undefined)}
-					emptyMessage="Add an account first from the Accounts tab."
+					emptyMessage={noneYet("accounts", fromCurrency, "from the Accounts tab")}
 				/>
 			) : null}
 
@@ -601,7 +546,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 							? "Lend to (receivable)"
 							: "Repayment of"
 					}
-					value={receivableId}
+					value={draft.receivableId}
 					options={receivableOptions}
 					onChange={setReceivableId}
 					icon="hand-coin-outline"
@@ -616,8 +561,8 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 					}
 					emptyMessage={
 						direction === "account-to-receivable"
-							? "No pending receivables waiting to be funded."
-							: "No active receivables to collect."
+							? `No pending ${receivableCurrency ? `${receivableCurrency} ` : ""}receivables waiting to be funded.`
+							: `No active ${receivableCurrency ? `${receivableCurrency} ` : ""}receivables to collect.`
 					}
 				/>
 			) : null}
@@ -625,40 +570,39 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 			{showLiabilityForTransfer ? (
 				<SelectField
 					label="Paying back"
-					value={liabilityId}
+					value={draft.liabilityId}
 					options={liabilityOptions}
 					onChange={setLiabilityId}
 					icon="credit-card-clock-outline"
 					locked={locked.liability}
 					error={errors.liability}
-					emptyMessage="No liabilities with a balance to pay back."
+					emptyMessage={`No ${liabilityCurrency ? `${liabilityCurrency} ` : ""}liabilities with a balance to pay back.`}
 				/>
 			) : null}
 
 			{showAssetForTransfer ? (
 				<SelectField
 					label={direction === "asset-to-account" ? "From asset" : "Asset"}
-					value={assetId}
+					value={draft.assetId}
 					options={assetOptions}
 					onChange={setAssetId}
 					icon="diamond-stone"
 					locked={locked.asset}
 					error={errors.asset}
-					emptyMessage="Add an asset first under More › Assets."
+					emptyMessage={noneYet("assets", assetCurrency, "under More › Assets")}
 				/>
 			) : null}
 
 			{showTo ? (
 				<SelectField
 					label={isTransfer ? "To account" : "Received into"}
-					value={toAccountId}
-					options={accountOptions}
+					value={draft.toAccountId}
+					options={toAccountOptions}
 					onChange={setToAccountId}
 					icon="wallet-plus-outline"
-					locked={isLockedAccount(toAccountId)}
+					locked={isLockedAccount(draft.toAccountId)}
 					error={errors.to ?? (type === "Income" ? errors.account : undefined)}
-					helper={currencyMismatch ? "Heads up: these accounts use different currencies." : undefined}
-					emptyMessage="Add an account first from the Accounts tab."
+					emptyMessage={isTransfer && draft.fromAccountId ? `No other ${currency} account yet. Add one from the Accounts tab.` : noneYet("accounts", toCurrency, "from the Accounts tab")}
 				/>
 			) : null}
 
@@ -666,13 +610,13 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 			{type === "Expense" && !isLiabilityCharge ? (
 				<SelectField
 					label="Envelope (optional)"
-					value={envelopeId}
+					value={draft.envelopeId}
 					options={envelopeOptions}
 					onChange={setEnvelopeId}
 					icon="email-outline"
 					locked={locked.envelope}
 					clearable
-					emptyMessage="No envelopes yet."
+					emptyMessage={noneYet("envelopes", envelopeCurrency, "from the Envelopes tab")}
 				/>
 			) : null}
 
@@ -744,13 +688,13 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 							{isReceivableIncome ? null : (
 								<SelectField
 									label="Asset"
-									value={assetId}
+									value={draft.assetId}
 									options={assetOptions}
 									onChange={setAssetId}
 									icon="diamond-stone"
 									locked={locked.asset}
 									clearable
-									emptyMessage="No assets yet."
+									emptyMessage={noneYet("assets", assetCurrency, "under More › Assets")}
 								/>
 							)}
 							<SelectField
@@ -768,7 +712,7 @@ const FormBody: React.FC<FormBodyProps> = ({ preset, onCancel, onSubmit }) => {
 							{type === "Expense" && locked.liability ? (
 								<SelectField
 									label="Charge on liability"
-									value={liabilityId}
+									value={draft.liabilityId}
 									options={liabilityOptions}
 									onChange={setLiabilityId}
 									icon="credit-card-clock-outline"

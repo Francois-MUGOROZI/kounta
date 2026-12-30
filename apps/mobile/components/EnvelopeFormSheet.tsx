@@ -6,7 +6,7 @@ import { AmountField, SelectField, TextField } from "./ui/fields";
 import { FormActions, useSheetSession, useSubmit } from "./ui/form";
 import { getCurrencyPickerOptions } from "../constants/currencies";
 import { Envelope } from "../types";
-import { formatAmount } from "../utils/currency";
+import { decimalsError, formatAmount } from "../utils/currency";
 import { radius, spacing, useKTheme } from "../theme/theme";
 
 export type EnvelopeFormValues = Pick<Envelope, "name" | "purpose"> &
@@ -48,6 +48,12 @@ const Body: React.FC<Omit<EnvelopeFormSheetProps, "visible">> = ({
 			if (!total || isNaN(Number(total))) e.total = "Enter the amount to set aside";
 			if (effectiveBalance === "" || isNaN(Number(effectiveBalance))) e.balance = "Enter the current balance";
 			else if (Number(effectiveBalance) > Number(total)) e.balance = "Can't be more than the budget";
+			if (currency) {
+				const wrongTotal = decimalsError(total, currency);
+				const wrongBalance = decimalsError(effectiveBalance, currency);
+				if (wrongTotal && !e.total) e.total = wrongTotal;
+				if (wrongBalance && !e.balance) e.balance = wrongBalance;
+			}
 		}
 		setErrors(e);
 		if (Object.keys(e).length) return;

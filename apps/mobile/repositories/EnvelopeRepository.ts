@@ -1,6 +1,9 @@
 import { SQLiteDatabase } from "expo-sqlite";
 import { Envelope } from "../types";
+import { assertCurrencyUnchanged } from "./currencyRules";
 import { emitEvent, EVENTS } from "../utils/events";
+import { MONEY_SQL } from "../utils/money";
+import { inTransaction } from "../db/transaction";
 
 export const EnvelopeRepository = {
 	async getAll(db: SQLiteDatabase): Promise<Envelope[]> {
@@ -40,6 +43,7 @@ export const EnvelopeRepository = {
 		id: number,
 		updates: Partial<Omit<Envelope, "id">>
 	): Promise<void> {
+		await assertCurrencyUnchanged(db, "envelopes", id, updates.currency);
 		const fields = Object.keys(updates);
 		if (fields.length === 0) return;
 		const setClause = fields.map((f) => `${f} = ?`).join(", ");
@@ -55,7 +59,7 @@ export const EnvelopeRepository = {
 		amount: number
 	): Promise<void> {
 		await db.runAsync(
-			`UPDATE envelopes SET total_amount = total_amount + ?, current_balance = current_balance + ? WHERE id = ?`,
+			`UPDATE envelopes SET total_amount = ${MONEY_SQL("total_amount + ?")}, current_balance = ${MONEY_SQL("current_balance + ?")} WHERE id = ?`,
 			[amount, amount, envelopeId]
 		);
 		emitEvent(EVENTS.DATA_CHANGED);
@@ -75,8 +79,7 @@ export const EnvelopeRepository = {
 		if (!(amount > 0)) throw new Error("Enter an amount greater than zero");
 		if (fromId === toId) throw new Error("Choose a different envelope to move to");
 
-		await db.execAsync("BEGIN");
-		try {
+		await inTransaction(db, async () => {
 			const from = await db.getFirstAsync<Envelope>("SELECT * FROM envelopes WHERE id = ?", [fromId]);
 			const to = await db.getFirstAsync<Envelope>("SELECT * FROM envelopes WHERE id = ?", [toId]);
 			if (!from || !to) throw new Error("Envelope not found");
@@ -84,22 +87,18 @@ export const EnvelopeRepository = {
 				throw new Error("Money can only move between envelopes in the same currency");
 			}
 			const taken = await db.runAsync(
-				`UPDATE envelopes SET total_amount = total_amount - ?, current_balance = current_balance - ?
-				 WHERE id = ? AND current_balance >= ?`,
+				`UPDATE envelopes SET total_amount = ${MONEY_SQL("total_amount - ?")}, current_balance = ${MONEY_SQL("current_balance - ?")}
+				 WHERE id = ? AND ${MONEY_SQL("current_balance")} >= ?`,
 				[amount, amount, fromId, amount]
 			);
 			if (taken.changes !== 1) {
 				throw new Error(`${from.name} doesn't have that much available`);
 			}
 			await db.runAsync(
-				`UPDATE envelopes SET total_amount = total_amount + ?, current_balance = current_balance + ? WHERE id = ?`,
+				`UPDATE envelopes SET total_amount = ${MONEY_SQL("total_amount + ?")}, current_balance = ${MONEY_SQL("current_balance + ?")} WHERE id = ?`,
 				[amount, amount, toId]
 			);
-			await db.execAsync("COMMIT");
-		} catch (e) {
-			await db.execAsync("ROLLBACK");
-			throw e;
-		}
+		});
 		emitEvent(EVENTS.DATA_CHANGED);
 	},
 };

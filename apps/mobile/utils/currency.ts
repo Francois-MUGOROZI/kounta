@@ -21,6 +21,15 @@ const getFormatter = (decimals: number) => {
 export const getCurrencyDecimals = (currency: string): number =>
 	getCurrencyByCode(currency)?.decimalPlaces ?? 2;
 
+/** Why a typed amount doesn't fit its currency, e.g. "12.50" typed before switching to RWF. */
+export const decimalsError = (typed: string, currency: string): string | undefined => {
+	const decimals = getCurrencyDecimals(currency);
+	if (Number(Number(typed).toFixed(decimals)) === Number(typed)) return undefined;
+	return decimals === 0
+		? `${currency} amounts don't have decimals`
+		: `${currency} amounts have at most ${decimals} decimals`;
+};
+
 /**
  * How amounts name their currency: "standard" uses the ISO code ("RWF 1,250",
  * "USD 19.00"); "short" uses the local symbol ("RF 1,250", "$19.00").
@@ -48,19 +57,23 @@ const symbolPrefix = (currency: string) => {
 export const formatNumber = (amount: number, currency: string): string =>
 	getFormatter(getCurrencyDecimals(currency)).format(Math.abs(amount || 0));
 
+/** -1, 0 or 1 for the amount as displayed, so a value that rounds to zero gets no sign. */
+const displayedSign = (value: number, currency: string) =>
+	Math.sign(Number(value.toFixed(getCurrencyDecimals(currency))));
+
 /**
  * Formats an amount with the currency symbol, e.g. "RWF 1,250" or "-$19.50".
  */
 export const formatAmount = (amount: number, currency: string): string => {
 	const value = Number(amount) || 0;
-	const sign = value < 0 ? "-" : "";
+	const sign = displayedSign(value, currency) < 0 ? "-" : "";
 	return `${sign}${symbolPrefix(currency)}${formatNumber(value, currency)}`;
 };
 
 /** Signed amount for display, e.g. "+RWF 1,250" / "-RWF 1,250". */
 export const formatSignedAmount = (amount: number, currency: string): string => {
 	const value = Number(amount) || 0;
-	const sign = value > 0 ? "+" : value < 0 ? "-" : "";
+	const sign = ["-", "", "+"][displayedSign(value, currency) + 1];
 	return `${sign}${symbolPrefix(currency)}${formatNumber(value, currency)}`;
 };
 
@@ -75,7 +88,8 @@ export const formatCompactAmount = (amount: number, currency: string): string =>
 		[1e3, "K"],
 	];
 	for (const [size, suffix] of units) {
-		if (abs >= size) {
+		// 999,500 and up already rounds to 1M, not 1000K.
+		if (abs >= (size > 1e3 ? size * 0.9995 : size)) {
 			const scaled = abs / size;
 			const text = scaled >= 100 ? scaled.toFixed(0) : scaled.toFixed(1).replace(/\.0$/, "");
 			return `${sign}${symbolPrefix(currency)}${text}${suffix}`;
