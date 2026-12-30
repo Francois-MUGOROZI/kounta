@@ -17,6 +17,8 @@ This model tracks the **Cost Basis** (what you put in) vs. **Market Value**
 
 All asset changes (except valuation) **MUST** be triggered by a Transaction.
 
+The account and the asset must use the same currency, including when an ordinary expense or income is only linked to the asset. Kounta doesn't convert money.
+
 ### **A. Initial Acquisition 🟢**
 
 - **Action:** Transfer (Bank Account ➡️ Asset)
@@ -60,7 +62,7 @@ These are calculated on the fly, not stored in the DB:
 
 ## **🛠️ Developer Implementation Checklist**
 
-- \[ \] Update Asset schema in WatermelonDB.
+- \[ \] Update Asset schema.
 - \[ \] Update TransactionRepository to detect if the target/source is an Asset.
 - \[ \] Implement AssetService to recalculate sums whenever a linked transaction
   is saved/deleted.
